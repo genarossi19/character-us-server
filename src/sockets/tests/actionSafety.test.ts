@@ -28,7 +28,7 @@ test("todas las acciones contienen payloads inválidos y callbacks ausentes", as
     }
   }
   const room = createRoom("host", "Host", { category: "test", impostorCount: 1,
-    totalRounds: 3, maxPlayers: 5, privacy: "public", mode: "classic",
+    totalRounds: 3, maxPlayers: 5, privacy: "public", mode: "anonymous",
     impostorsKnowEachOther: false, visibleVotes: false }, "", null, true, "Test");
   try {
     joinRoom("other", room.code, "Other", "", null, true);
@@ -53,7 +53,7 @@ test("transiciones, privacidad de votos y eliminación persistente entre rondas"
   const events: Array<{ name: string; data: any }> = [];
   const io = { to: () => ({ emit: (name: string, data: unknown) => events.push({ name, data }) }) } as unknown as Server;
   const room = createRoom("host", "Host", { category: "test", impostorCount: 1,
-    totalRounds: 3, maxPlayers: 5, privacy: "public", mode: "classic",
+    totalRounds: 3, maxPlayers: 5, privacy: "public", mode: "anonymous",
     impostorsKnowEachOther: false, visibleVotes: false }, "", null, true, "Test");
   try {
     for (const id of ["a", "b", "c", "d"]) joinRoom(id, room.code, id, "", null, true);

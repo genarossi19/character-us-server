@@ -13,6 +13,7 @@ import categoryRoute from "./api/routes/category.routes.ts";
 import characterRoute from "./api/routes/character.routes.ts";
 import authRoute from "./api/routes/auth.routes.ts";
 import statsRoute from "./api/routes/stats.routes.ts";
+import roomRoute from "./api/routes/room.routes.ts";
 import { openApiSpec } from "./docs/openapi.ts";
 
 const app = express();
@@ -69,6 +70,7 @@ app.use("/api/auth", authRoute);
 app.use("/api/category", categoryRoute);
 app.use("/api/character", characterRoute);
 app.use("/api/stats", statsRoute);
+app.use("/api/rooms", roomRoute);
 
 server.listen(env.PORT, "0.0.0.0", () => {
   console.log(`Servidor escuchando en 0.0.0.0:${env.PORT}`);

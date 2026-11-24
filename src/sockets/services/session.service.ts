@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Socket } from "socket.io";
 import type { RoomState } from "../../types/Game.ts";
-import { getPublicRoom } from "./room.service.ts";
+import { getPublicRoom, getCharacterAssignment } from "./room.service.ts";
 
 export function getPlayerId(socket: Socket): string {
   if (socket.data?.sessionRevoked) return `revoked:${socket.id}`;
@@ -42,13 +42,7 @@ export function getGameSnapshot(room: RoomState, playerId: string) {
       .filter((p) => p.hasSubmittedWord)
       .map((p) => ({ playerId: p.socketId, username: p.username,
         word: p.word || "", revealed: true, skipped: p.word === "Sin palabra" })),
-    characterAssignment: inGame && player.characterId ? {
-      character: player.isImpostor ? null : room.selectedCharacter ?? null,
-      isImpostor: player.isImpostor,
-      ...(player.isImpostor && room.settings.impostorsKnowEachOther ? {
-        impostorIds: Array.from(room.players.values()).filter((p) => p.isImpostor).map((p) => p.socketId),
-      } : {}),
-    } : null,
+    characterAssignment: inGame && player.characterId ? getCharacterAssignment(room, player) : null,
     hasSubmittedWord: player.hasSubmittedWord,
     hasVoted: player.hasVoted,
     votedFor: player.votedFor,

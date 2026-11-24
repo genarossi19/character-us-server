@@ -30,6 +30,8 @@ export type RoomSnapshot = ReturnType<typeof import("../sockets/services/session
 export interface JoinRoomPayload {
   code: number;
   username: string;
+  /** Identifica la entrada seleccionada en el listado público. */
+  listedRoomId?: string;
   /** JWT opcional. Sin él, el servidor une al jugador como invitado. */
   token?: string;
   password?: string;
@@ -73,6 +75,14 @@ export interface SendChatMessagePayload {
   message: string;
 }
 
+export type TypingActivityPayload = {
+  roomId: string;
+  round: number;
+  active: boolean;
+} & ({ phase: "word"; turnIndex: number } | { phase: "debate" | "voting" });
+
+export type PlayerTyping = TypingActivityPayload & { playerId: string; ttlMs: number };
+
 export interface DebateReadyPayload {
   roomId: string;
 }
@@ -111,6 +121,7 @@ export interface SocketToServerEvents {
   completeTurn: (payload: CompleteTurnPayload, ack: Ack) => void;
   votePlayer: (payload: VotePlayerPayload, ack: Ack) => void;
   sendChatMessage: (payload: SendChatMessagePayload, ack: Ack) => void;
+  typingActivity: (payload: TypingActivityPayload, ack?: Ack) => void;
   debateReady: (payload: DebateReadyPayload, ack: Ack) => void;
   changeAvatar: (payload: ChangeAvatarPayload, ack: Ack) => void;
   renewRoomInactivity: (
@@ -157,6 +168,7 @@ export interface ServerToClientEvents {
   roundResults: (result: RoundResult) => void;
   gameEnded: (result: GameResult) => void;
   chatMessage: (message: ChatMessage) => void;
+  playerTyping: (data: PlayerTyping) => void;
   reconnectTimeout: (data: { playerId: string; secondsLeft: number }) => void;
 }
 

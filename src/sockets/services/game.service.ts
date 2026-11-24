@@ -11,6 +11,7 @@ import type {
 import {
   getPhaseDuration,
   getAlivePlayers,
+  getMinimumPlayers,
   buildTurnOrder,
   shuffleArray,
   prepareRoomForNextRound,
@@ -18,7 +19,7 @@ import {
 } from "../../game/stateMachine.ts";
 import { checkWinConditions, calculateVoteResult } from "../../game/winConditions.ts";
 import { getRandomCharacterByCategory } from "../../api/services/character/character.service.ts";
-import { closeRoom, getRoom, getPublicRoom, renewRoomInactivity, assignRoomHost } from "./room.service.ts";
+import { closeRoom, getRoom, getPublicRoom, getCharacterAssignment, renewRoomInactivity, assignRoomHost } from "./room.service.ts";
 import { forgetSocket } from "./room.service.ts";
 import { GAME_CONFIG } from "../../config/game.ts";
 import { v4 as uuidv4 } from "uuid";
@@ -58,6 +59,7 @@ export async function startCharacterPhase(
     );
     // La consulta puede terminar después de abandonar o cerrar la sala.
     if (getRoom(room.id) !== room || room.status !== "playing" || room.gamePhase !== "character") return;
+    if (checkMidGameRemoval(io, room)) return;
 
     if (!character) {
       io.to(room.id).emit("roomClosed", {
@@ -73,27 +75,9 @@ export async function startCharacterPhase(
       category: room.settings.category,
     };
 
-    const impostorIds = room.settings.impostorsKnowEachOther
-      ? Array.from(room.players.values())
-          .filter((p) => p.isImpostor)
-          .map((p) => p.socketId)
-      : undefined;
-
     for (const player of room.players.values()) {
       player.characterId = character.id;
-
-      io.to(player.socketId).emit("characterAssigned", {
-        character: player.isImpostor
-          ? null
-          : {
-              id: character.id,
-              name: character.name,
-              imageUrl: character.imageUrl ?? null,
-              category: room.settings.category,
-            },
-        isImpostor: player.isImpostor,
-        impostorIds: player.isImpostor ? impostorIds : undefined,
-      });
+      io.to(player.socketId).emit("characterAssigned", getCharacterAssignment(room, player));
     }
 
     io.to(room.id).emit("phaseChanged", { phase: "character" });
@@ -684,10 +668,13 @@ function finishVotingPhase(
 
   const winCheck = checkWinConditions(room);
 
-  if (checkMidGameRemoval(io, room)) return;
-
   if (winCheck.gameOver && winCheck.winner) {
     finishGame(io, room, winCheck.winner);
+    return;
+  }
+
+  if (room.settings.maxRounds != null && room.currentRound >= room.settings.maxRounds) {
+    finishGame(io, room, "impostor", "round_limit");
     return;
   }
 
@@ -825,7 +812,8 @@ async function persistGameHistory(
 function finishGame(
   io: SocketIOServer,
   room: RoomState,
-  winner: "innocent" | "impostor"
+  winner: "innocent" | "impostor",
+  reason?: "round_limit",
 ): void {
   room.gamePhase = "finished";
   room.status = "finished";
@@ -859,6 +847,7 @@ function finishGame(
 
   io.to(room.id).emit("gameEnded", {
     winner,
+    ...(reason ? { reason } : {}),
     rounds: room.roundResults,
     players: allPlayers,
     impostorIds: Array.from(room.players.values()).filter((player) => player.isImpostor).map((player) => player.socketId),
@@ -972,7 +961,14 @@ export function checkMidGameRemoval(
   room: RoomState
 ): boolean {
   if (room.status !== "playing") return false;
-  const minimum = Math.max(GAME_CONFIG.MIN_PLAYERS, room.settings.impostorCount + 1);
+  if (room.selectedCharacter) {
+    const { winner } = checkWinConditions(room);
+    if (winner) {
+      finishGame(io, room, winner);
+      return true;
+    }
+  }
+  const minimum = room.selectedCharacter ? GAME_CONFIG.MIN_PLAYERS : getMinimumPlayers(room.settings.impostorCount);
   if (room.players.size >= minimum) {
     skipUnavailableInPersonTurn(io, room);
     return false;

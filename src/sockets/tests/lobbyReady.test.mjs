@@ -98,7 +98,7 @@ test("readiness does not bypass minimum players or impostor limits", () => {
 });
 test("public snapshots preserve lobby readiness without exposing roles or private credentials", () => {
   const service = load("../services/room.service.ts", { uuid: { v4: () => "snapshot-room" }, "../../config/game.ts": config });
-  const room = service.createRoom("host", "Anfitrión", { maxPlayers: 8, password: "private" }, "", "user", false, "Test");
+  const room = service.createRoom("host", "Anfitrión", { mode: "classic", maxPlayers: 8, password: "private" }, "", "user", false, "Test");
   try {
     const player = room.players.get("host");
     assert.equal(player.isLobbyReady, false);

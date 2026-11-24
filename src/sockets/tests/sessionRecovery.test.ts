@@ -16,7 +16,7 @@ test("recupera identidad, acciones y estado privado; invalida el transporte ante
   const io = { sockets: { sockets }, to: () => ({ emit: (...args: unknown[]) => broadcasts.push(args) }) } as unknown as Server;
   const room = createRoom("host", "Host", {
     category: "test", impostorCount: 1, totalRounds: 2, maxPlayers: 4,
-    privacy: "private", password: "secret", mode: "classic",
+    privacy: "private", password: "secret", mode: "anonymous",
     impostorsKnowEachOther: false, visibleVotes: false,
   }, "", "user", false, "Test");
   function connect(id: string) {

@@ -5,6 +5,7 @@ import { env } from "../../config/env.ts";
 import { GoogleAuthError, verifyGoogleCredential } from "../../auth/google.ts";
 import { findOrCreateGoogleUser } from "../services/auth/google.service.ts";
 import User from "../../db/models/User.ts";
+import { findAccountSession, isAccountSessionRequest, issueAccountSession, revokeAccountSession } from "../../auth/accountSession.ts";
 import {
   ACCESS_TOKEN_EXPIRES_IN_SECONDS,
   createAccessToken,
@@ -77,7 +78,7 @@ function authResponse(user: AuthUser) {
 const googleSchema = z.object({ credential: z.string().trim().min(1).max(16_384) });
 
 export async function googleLogin(req: Request, res: Response) {
-  // Callback JS + JSON + Bearer: no establece cookies de sesion ni acepta formularios redirect.
+  res.set("Cache-Control", "no-store");
   if (!req.is("application/json")) {
     return res.status(415).json({ message: "Envia la credencial como application/json." });
   }
@@ -93,7 +94,9 @@ export async function googleLogin(req: Request, res: Response) {
   try {
     const identity = await verifyGoogleCredential(parsed.data.credential);
     const user = await findOrCreateGoogleUser(identity);
-    return res.json(authResponse(toAuthUser(user)));
+    const authUser = toAuthUser(user);
+    if (origin) await issueAccountSession(req, res, authUser.id);
+    return res.json(authResponse(authUser));
   } catch (error) {
     if (error instanceof GoogleAuthError) {
       return res.status(error.status).json({ message: error.message });
@@ -101,6 +104,30 @@ export async function googleLogin(req: Request, res: Response) {
     // Errores de Sequelize pueden contener email y SQL: no volcar el objeto.
     console.error("Error interno al iniciar sesion con Google.");
     return res.status(500).json({ message: "No pudimos iniciar sesion. Intenta nuevamente." });
+  }
+}
+
+export async function refreshGoogleSession(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  if (!isAccountSessionRequest(req)) return res.status(403).json({ message: "Origen no permitido." });
+  try {
+    const userId = await findAccountSession(req);
+    const user = userId ? await User.findByPk(userId) : null;
+    if (!user) return res.status(401).json({ message: "La sesión ya no está disponible." });
+    return res.json(authResponse(toAuthUser(user)));
+  } catch {
+    return res.status(503).json({ message: "No pudimos renovar la sesión en este momento." });
+  }
+}
+
+export async function closeGoogleSession(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  if (!isAccountSessionRequest(req)) return res.status(403).json({ message: "Origen no permitido." });
+  try {
+    await revokeAccountSession(req, res);
+    return res.sendStatus(204);
+  } catch {
+    return res.status(503).json({ message: "No pudimos cerrar la sesión en este momento." });
   }
 }
 

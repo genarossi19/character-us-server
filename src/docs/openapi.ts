@@ -16,8 +16,28 @@ export const openApiSpec = {
     { name: "Categories", description: "Catalogo de categorias" },
     { name: "Characters", description: "Catalogo de personajes" },
     { name: "Stats", description: "Estadisticas y ranking" },
+    { name: "Rooms", description: "Salas públicas disponibles" },
   ],
   paths: {
+    "/api/rooms/public": {
+      get: {
+        tags: ["Rooms"],
+        summary: "Listar salas públicas en espera con plazas disponibles",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": {
+            description: "Listado actual de salas en memoria",
+            content: { "application/json": { schema: {
+              type: "object",
+              required: ["rooms"],
+              properties: { rooms: { type: "array", items: { $ref: "#/components/schemas/PublicRoomSummary" } } },
+            } } },
+          },
+          "401": { description: "Token ausente", content: jsonSchema("Error") },
+          "403": { description: "Token inválido o vencido", content: jsonSchema("Error") },
+        },
+      },
+    },
     "/api/auth/signup": {
       post: {
         tags: ["Auth"],
@@ -84,6 +104,31 @@ export const openApiSpec = {
           "200": { description: "Perfil actualizado", content: jsonSchema("CurrentUserResponse") },
           "401": { description: "Token ausente o usuario inexistente", content: jsonSchema("Error") },
           "403": { description: "Token invalido o expirado", content: jsonSchema("Error") },
+        },
+      },
+    },
+    "/api/auth/refresh": {
+      post: {
+        tags: ["Auth"],
+        summary: "Renovar el JWT de una sesión de Google",
+        description: "Requiere la cookie de cuenta, origen permitido y body JSON.",
+        responses: {
+          "200": { description: "JWT renovado", content: jsonSchema("AuthResponse") },
+          "401": { description: "Sesión ausente o vencida", content: jsonSchema("Error") },
+          "403": { description: "Origen o contenido rechazado", content: jsonSchema("Error") },
+          "503": { description: "Renovación temporalmente no disponible", content: jsonSchema("Error") },
+        },
+      },
+    },
+    "/api/auth/logout": {
+      post: {
+        tags: ["Auth"],
+        summary: "Revocar la sesión persistente de Google",
+        description: "Revoca la cookie actual. Requiere origen permitido y body JSON.",
+        responses: {
+          "204": { description: "Sesión cerrada" },
+          "403": { description: "Origen o contenido rechazado", content: jsonSchema("Error") },
+          "503": { description: "Cierre temporalmente no disponible", content: jsonSchema("Error") },
         },
       },
     },
@@ -380,6 +425,21 @@ export const openApiSpec = {
         type: "object",
         required: ["user"],
         properties: { user: { $ref: "#/components/schemas/AuthUser" } },
+      },
+      PublicRoomSummary: {
+        type: "object",
+        required: ["id", "code", "name", "categoryId", "mode", "playMode", "impostorCount", "playerCount", "maxPlayers"],
+        properties: {
+          id: { type: "string", format: "uuid" },
+          code: { type: "integer", minimum: 100000, maximum: 999999 },
+          name: { type: "string" },
+          categoryId: { type: "string", format: "uuid" },
+          mode: { type: "string", enum: ["classic", "anonymous", "special"] },
+          playMode: { type: "string", enum: ["online", "in_person"] },
+          impostorCount: { type: "integer" },
+          playerCount: { type: "integer" },
+          maxPlayers: { type: "integer" },
+        },
       },
       CategoryListItem: {
         type: "object",

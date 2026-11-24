@@ -7,12 +7,14 @@ import type {
   SendChatMessagePayload,
   DebateReadyPayload,
 } from "../../types/socket.ts";
+import { registerTypingHandler } from "./typing.handler.ts";
 import { getRoom } from "../services/room.service.ts";
 import { GAME_CONFIG } from "../../config/game.ts";
 import { getPlayerId } from "../services/session.service.ts";
 import { submitWord, completeTurn, castVote, sendChatMessage, setDebateReady } from "../services/game.service.ts";
 
 export function registerGameHandlers(io: SocketIOServer, socket: Socket): void {
+  registerTypingHandler(io, socket);
   onAction(socket, "completeTurn", (payload: CompleteTurnPayload, ack) => {
     const room = getRoom(payload.roomId);
     if (!room) return ack({ success: false, code: "ROOM_NOT_FOUND", message: "Sala no encontrada" });

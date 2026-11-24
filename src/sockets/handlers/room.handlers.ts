@@ -18,12 +18,13 @@ import {
   getRoom,
   getRoomBySocket,
   getPublicRoom,
+  isPublicRoomJoinable,
   changeAvatar as changeAvatarService,
   renewRoomInactivity,
   clearRoomInactivity,
   assignRoomHost,
 } from "../services/room.service.ts";
-import { canStartGame, isHost } from "../../game/stateMachine.ts";
+import { canStartGame, getMinimumPlayers, isHost } from "../../game/stateMachine.ts";
 import { startCharacterPhase, handlePlayerDisconnect, checkMidGameRemoval } from "../services/game.service.ts";
 import { verifyAccessToken } from "../../auth/accessToken.ts";
 import User from "../../db/models/User.ts";
@@ -112,6 +113,9 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
       }
 
       const settings = payload.settings;
+      if (settings.maxRounds != null && !GAME_CONFIG.ROUND_LIMITS.some((limit) => limit === settings.maxRounds)) {
+        return ack({ success: false, message: "Elige 3, 5 o 10 rondas, o juega sin límite.", code: "INVALID_SETTINGS" });
+      }
       if (!Number.isInteger(settings.maxPlayers) || settings.maxPlayers < GAME_CONFIG.MIN_PLAYERS ||
           settings.maxPlayers > GAME_CONFIG.MAX_PLAYERS ||
           !Number.isInteger(settings.impostorCount) || settings.impostorCount < 1 ||
@@ -123,6 +127,10 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
           typeof settings.visibleVotes !== "boolean" || typeof settings.impostorsKnowEachOther !== "boolean" ||
           (settings.password !== undefined && typeof settings.password !== "string")) {
         return ack({ success: false, code: "INVALID_SETTINGS", message: "La configuración de la sala no es válida" });
+      }
+      const minimum = getMinimumPlayers(settings.impostorCount);
+      if (settings.maxPlayers < minimum) {
+        return ack({ success: false, code: "INVALID_SETTINGS", message: `Con esa cantidad de impostores, la sala debe admitir al menos ${minimum} jugadores.` });
       }
 
       if (getRoomBySocket(getPlayerId(socket)) || !socket.connected) {
@@ -163,6 +171,11 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
         return ack({ success: false, message: "El código de sala debe tener 6 dígitos", code: "INVALID_ROOM_CODE" });
       }
 
+      if (payload.listedRoomId !== undefined &&
+          (typeof payload.listedRoomId !== "string" || !UUID_RE.test(payload.listedRoomId))) {
+        return ack({ success: false, message: "La sala seleccionada no es válida", code: "INVALID_ROOM_ID" });
+      }
+
       if (getRoomBySocket(getPlayerId(socket))) {
         return ack({
           success: false,
@@ -178,6 +191,16 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
 
       if (getRoomBySocket(getPlayerId(socket)) || !socket.connected) {
         return ack({ success: false, message: "La conexión ya no está disponible para unirse", code: "ALREADY_IN_ROOM" });
+      }
+
+      if (payload.listedRoomId !== undefined) {
+        if (identity.isGuest) {
+          return ack({ success: false, message: "Inicia sesión para entrar desde el listado", code: "AUTH_REQUIRED" });
+        }
+        const listedRoom = getRoom(payload.listedRoomId);
+        if (!listedRoom || listedRoom.code !== payload.code || !isPublicRoomJoinable(listedRoom)) {
+          return ack({ success: false, message: "La sala ya no está disponible. Elige otra del listado.", code: "ROOM_UNAVAILABLE" });
+        }
       }
 
       const result = joinRoomService(

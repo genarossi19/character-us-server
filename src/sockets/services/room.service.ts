@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import type { Server as SocketIOServer } from "socket.io";
-import type { RoomState, PlayerState, RoomSettingsInput } from "../../types/Game.ts";
+import type { RoomState, PlayerState, RoomSettings, RoomSettingsInput, CharacterAssignment } from "../../types/Game.ts";
 import { GAME_CONFIG } from "../../config/game.ts";
 
 const rooms = new Map<string, RoomState>();
@@ -9,6 +9,27 @@ const socketToRoom = new Map<string, string>();
 
 export function getRoom(roomId: string): RoomState | undefined {
   return rooms.get(roomId);
+}
+
+export function isPublicRoomJoinable(room: RoomState, now = Date.now()): boolean {
+  return room.settings.privacy === "public" && !room.settings.password &&
+    room.status === "waiting" && room.players.size > 0 && room.players.size < room.settings.maxPlayers &&
+    (room.inactivityExpiresAt === null || room.inactivityExpiresAt > now);
+}
+
+export function listPublicRooms() {
+  const now = Date.now();
+  return Array.from(rooms.values()).filter((room) => isPublicRoomJoinable(room, now)).reverse().map((room) => ({
+    id: room.id,
+    code: room.code,
+    name: room.name,
+    categoryId: room.settings.category,
+    mode: room.settings.mode,
+    playMode: room.settings.playMode,
+    impostorCount: room.settings.impostorCount,
+    playerCount: room.players.size,
+    maxPlayers: room.settings.maxPlayers,
+  }));
 }
 
 export function getRoomByCode(code: number): RoomState | undefined {
@@ -72,6 +93,35 @@ export function generateGamePin(): number {
   return pin;
 }
 
+/** Solo se aplica al crear; las partidas en curso conservan sus reglas guardadas. */
+export function normalizeModeRules(settings: RoomSettingsInput): RoomSettings {
+  if (!["classic", "anonymous", "special"].includes(settings.mode)) {
+    throw new Error("Modo de juego inválido");
+  }
+  if (settings.playMode !== undefined && !["online", "in_person"].includes(settings.playMode)) {
+    throw new Error("Tipo de partida inválido");
+  }
+  const normalized = { ...settings, playMode: settings.playMode ?? "online", maxRounds: settings.maxRounds ?? null };
+  if (settings.mode === "classic" || settings.mode === "anonymous") {
+    const visible = settings.mode === "classic";
+    return { ...normalized, impostorsKnowEachOther: visible, visibleVotes: visible };
+  }
+  return normalized;
+}
+
+/** Proyección privada compartida por asignación inicial y recuperación. */
+export function getCharacterAssignment(room: RoomState, player: PlayerState): CharacterAssignment {
+  return {
+    character: player.isImpostor ? null : room.selectedCharacter ?? null,
+    isImpostor: player.isImpostor,
+    ...(player.isImpostor && room.settings.impostorsKnowEachOther ? {
+      impostorIds: Array.from(room.players.values())
+        .filter((p) => p.isImpostor && p.socketId !== player.socketId)
+        .map((p) => p.socketId),
+    } : {}),
+  };
+}
+
 export function createRoom(
   hostSocketId: string,
   username: string,
@@ -81,9 +131,7 @@ export function createRoom(
   isGuest: boolean,
   roomName: string
 ): RoomState {
-  if (settings.playMode !== undefined && !["online", "in_person"].includes(settings.playMode)) {
-    throw new Error("Tipo de partida inválido");
-  }
+  const normalizedSettings = normalizeModeRules(settings);
   const roomId = uuidv4();
   const code = generateGamePin();
 
@@ -113,7 +161,7 @@ export function createRoom(
     code,
     hostId: hostSocketId,
     name: roomName,
-    settings: { ...settings, playMode: settings.playMode ?? "online" },
+    settings: normalizedSettings,
     players: new Map([[hostSocketId, host]]),
     status: "waiting",
     gamePhase: "waiting",

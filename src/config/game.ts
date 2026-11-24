@@ -1,6 +1,7 @@
 export const GAME_CONFIG = {
   MIN_PLAYERS: 3,
   MAX_PLAYERS: 10,
+  ROUND_LIMITS: [3, 5, 10] as const,
 
   PHASE_DURATIONS: {
     character: 6_000,

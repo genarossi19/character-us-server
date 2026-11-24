@@ -41,12 +41,17 @@ export function buildTurnOrder(room: RoomState): string[] {
   return shuffleArray(alive.map((p) => p.socketId));
 }
 
+export function getMinimumPlayers(impostorCount: number): number {
+  return Math.max(GAME_CONFIG.MIN_PLAYERS, impostorCount * 2 + 1);
+}
+
 export function canStartGame(room: RoomState): { ok: boolean; reason?: string; code?: string } {
   const playerCount = Array.from(room.players.values()).filter((p) => p.isOnline).length;
-  if (playerCount < Math.max(GAME_CONFIG.MIN_PLAYERS, room.settings.impostorCount + 1)) {
+  const minimum = getMinimumPlayers(room.settings.impostorCount);
+  if (playerCount < minimum) {
     return {
       ok: false,
-      reason: `Se necesitan mínimo ${Math.max(GAME_CONFIG.MIN_PLAYERS, room.settings.impostorCount + 1)} jugadores`,
+      reason: `Se necesitan al menos ${minimum} jugadores para que los inocentes empiecen con mayoría`,
     };
   }
   if (room.status !== "waiting") {

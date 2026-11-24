@@ -16,6 +16,7 @@ export interface RoomSettings {
   category: string;
   impostorCount: number;
   totalRounds: number;
+  maxRounds?: 3 | 5 | 10 | null;
   maxPlayers: number;
   privacy: "public" | "private";
   mode: GameMode;
@@ -116,6 +117,7 @@ export interface RoundResult {
 }
 
 export interface GameResult {
+  reason?: "round_limit";
   winner: GameWinner;
   rounds: RoundResult[];
   players: PlayerPublic[];

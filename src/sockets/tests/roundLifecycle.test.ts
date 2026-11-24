@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Server, Socket } from "socket.io";
 import { createRoom, joinRoom, deleteRoom, getRoom, getPublicRoom } from "../services/room.service.ts";
-import { startCharacterPhase, startVotingPhase, castVote, handlePlayerDisconnect } from "../services/game.service.ts";
+import { startCharacterPhase, startVotingPhase, castVote, handlePlayerDisconnect, checkMidGameRemoval } from "../services/game.service.ts";
 import { registerRoomHandlers } from "../handlers/room.handlers.ts";
 import { getGameSnapshot } from "../services/session.service.ts";
 import { GAME_CONFIG } from "../../config/game.ts";
 import Character from "../../db/models/Character.ts";
 import GameHistory from "../../db/models/GameHistory.ts";
 import GamePlayer from "../../db/models/GamePlayer.ts";
+import { canStartGame } from "../../game/stateMachine.ts";
 
 function setup() {
   const room = createRoom("host", "Host", {
@@ -108,6 +109,104 @@ test("conserva personaje y roles entre rondas y vuelve al mismo lobby al ganar",
     t.mock.timers.reset();
   }
 });
+
+test("el inicio exige mayoría inocente en todas las modalidades y cantidades de impostores", () => {
+  const { room } = setup();
+  const player = room.players.get("host")!;
+  try {
+    for (const mode of ["classic", "anonymous", "special"] as const) {
+      room.settings.mode = mode;
+      for (const impostorCount of [1, 2, 3]) {
+        room.settings.impostorCount = impostorCount;
+        for (let players = 2; players <= 10; players++) {
+          const readyPlayers = new Map(Array.from({ length: players }, (_, index) => [String(index), {
+            ...player, isOnline: true, isLobbyReady: true,
+          }]));
+          assert.equal(canStartGame({ ...room, players: readyPlayers }).ok, players > 2 * impostorCount, `${mode}, ${players} jugadores, ${impostorCount} impostores`);
+        }
+      }
+    }
+  } finally {
+    deleteRoom(room.id);
+  }
+});
+
+test("la mayoría inocente puede seguir tras un empate de votos, pero 2 contra 2 termina sin otra ronda", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(GameHistory, "create", async () => ({ get: () => "history-id" }) as any);
+  t.mock.method(GamePlayer, "create", async () => ({}) as any);
+  const { room, io, events } = setup();
+  try {
+    room.settings.maxPlayers = 6;
+    room.settings.impostorCount = 2;
+    for (const id of ["c", "d", "e"]) joinRoom(id, room.code, id, "", null, true);
+    room.players.get("host")!.isImpostor = true;
+    room.players.get("a")!.isImpostor = true;
+    room.selectedCharacter = { id: "test", name: "Personaje", imageUrl: null, category: "category-id" };
+    room.status = "playing";
+    room.currentRound = 1;
+    startVotingPhase(io, room);
+    const tiedVotes = [["host", "b"], ["a", "b"], ["b", "host"], ["c", "host"], ["d", "host"], ["e", "b"]];
+    for (const [voter, target] of tiedVotes) assert.equal(castVote(io, room, voter, target).success, true);
+    assert.equal(room.roundResults[0]?.eliminatedPlayer, null);
+    assert.equal(room.gamePhase, "results");
+    t.mock.timers.tick(GAME_CONFIG.PHASE_DURATIONS.results);
+    assert.equal(room.currentRound, 2);
+    startVotingPhase(io, room);
+    for (const voter of room.players.keys()) {
+      assert.equal(castVote(io, room, voter, voter === "b" ? "c" : "b").success, true);
+    }
+    assert.equal(events.some((event) => event.name === "gameEnded"), false);
+    handlePlayerDisconnect(io, room, "c");
+    assert.equal(events.some((event) => event.name === "gameEnded"), false);
+    t.mock.timers.tick(GAME_CONFIG.RECONNECT_TIMEOUT);
+    assert.equal(events.find((event) => event.name === "gameEnded")?.data.winner, "impostor");
+    assert.equal(room.status, "waiting");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  } finally {
+    deleteRoom(room.id);
+    t.mock.timers.reset();
+  }
+});
+
+for (const outcome of ["round_limit", "innocent"] as const) {
+  test(`la última votación decide antes de aplicar el límite de rondas: ${outcome}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { room, io, events } = setup();
+    t.mock.method(GameHistory, "create", async () => ({ get: () => "history-id" }) as any);
+    t.mock.method(GamePlayer, "create", async () => ({}) as any);
+    try {
+      room.status = "playing";
+      room.currentRound = 2;
+      room.settings.maxRounds = 3;
+      room.players.get("host")!.isImpostor = true;
+      startVotingPhase(io, room);
+      t.mock.timers.tick(GAME_CONFIG.PHASE_DURATIONS.voting);
+      assert.equal(room.gamePhase, "results");
+      assert.equal(events.some((event) => event.name === "gameEnded"), false);
+      t.mock.timers.tick(GAME_CONFIG.PHASE_DURATIONS.results);
+      assert.equal(room.currentRound, 3);
+      startVotingPhase(io, room);
+      if (outcome === "innocent") {
+        assert.equal(castVote(io, room, "host", "a").success, true);
+        assert.equal(castVote(io, room, "a", "host").success, true);
+        assert.equal(castVote(io, room, "b", "host").success, true);
+      } else {
+        t.mock.timers.tick(GAME_CONFIG.PHASE_DURATIONS.voting);
+      }
+      const ending = events.find((event) => event.name === "gameEnded")?.data;
+      assert.equal(ending?.winner, outcome === "round_limit" ? "impostor" : "innocent");
+      assert.equal(ending?.reason, outcome === "round_limit" ? "round_limit" : undefined);
+      assert.equal(ending?.rounds.at(-1).round, 3);
+      assert.equal(room.status, "waiting");
+      assert.equal(getPublicRoom(room).settings.maxRounds, 3);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      deleteRoom(room.id);
+      t.mock.timers.reset();
+    }
+  });
+}
 
 for (const action of ["leaveRoom", "kickPlayer", "disconnect", "hostLeave"] as const) {
   test(`cierra y limpia timers al faltar jugadores o cerrar el host: ${action}`, async (t) => {

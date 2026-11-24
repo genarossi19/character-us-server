@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
+import express from "express";
 import { Server } from "socket.io";
 import { registerSocketHandlers } from "../index.ts";
-import { createRoom, joinRoom, deleteRoom } from "../services/room.service.ts";
+import { createRoom, joinRoom, deleteRoom, getRoom } from "../services/room.service.ts";
 import { issueRoomSession } from "../services/session.service.ts";
 import { startWordPhase } from "../services/game.service.ts";
+import roomRoutes from "../../api/routes/room.routes.ts";
+import { createAccessToken } from "../../auth/accessToken.ts";
+import User from "../../db/models/User.ts";
+import Character from "../../db/models/Character.ts";
 
 // Cliente mínimo del protocolo Engine.IO/Socket.IO, sin dependencias adicionales.
 async function connect(port: number) {
@@ -42,6 +47,7 @@ async function connect(port: number) {
     id: JSON.parse(connected.slice(2)).sid as string,
     ws,
     emit: (event: string, payload: unknown) => ws.send(`42${JSON.stringify([event, payload])}`),
+    hasEvent: (name: string) => packets.some((packet) => packet.startsWith("42[") && JSON.parse(packet.slice(2))[0] === name),
     event: async (name: string) => JSON.parse((await waitFor((packet) =>
       packet.startsWith("42[") && JSON.parse(packet.slice(2))[0] === name)).slice(2))[1],
     request: async (event: string, payload: unknown) => {
@@ -52,6 +58,96 @@ async function connect(port: number) {
     },
   };
 }
+
+test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro", { timeout: 10_000 }, async (t) => {
+  const app = express();
+  app.use("/api/rooms", roomRoutes);
+  const http = createServer(app);
+  const io = new Server(http, { transports: ["websocket"] });
+  registerSocketHandlers(io);
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const address = http.address();
+  assert(address && typeof address !== "string");
+  const url = `http://127.0.0.1:${address.port}/api/rooms/public`;
+  const clients: Awaited<ReturnType<typeof connect>>[] = [];
+  const roomIds: string[] = [];
+  const tokenFor = (username: string) => createAccessToken({
+    id: username, username, email: `${username}@example.com`, gamesPlayed: 0,
+    gamesWon: 0, timesImpostor: 0, timesEliminated: 0,
+  });
+  const viewerToken = tokenFor("Viewer");
+  const authorized = { headers: { Authorization: `Bearer ${viewerToken}` } };
+  const list = async () => {
+    const response = await fetch(url, authorized);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    return (await response.json()).rooms;
+  };
+  t.mock.method(User, "findByPk", async (id: string) => ({ get: () => id }));
+  t.mock.method(Character, "findAll", async () => [{ id: "character", name: "Test", imageUrl: null }]);
+
+  try {
+    for (let index = 0; index < 4; index++) clients.push(await connect(address.port));
+    const [host, viewer, guest, privateHost] = clients;
+    const category = "11111111-1111-4111-8111-111111111111";
+    const settings = { category, maxPlayers: 4, impostorCount: 1, totalRounds: 1, maxRounds: 5,
+      mode: "classic", playMode: "online", privacy: "public", visibleVotes: true, impostorsKnowEachOther: true };
+    assert.deepEqual(await list(), []);
+    const unbalanced = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings: { ...settings, impostorCount: 2 } });
+    assert.equal(unbalanced.code, "INVALID_SETTINGS");
+    for (const invalid of [0, 4, 3.5, "5"]) {
+      const rejected = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings: { ...settings, maxRounds: invalid } });
+      assert.equal(rejected.code, "INVALID_SETTINGS");
+    }
+    const created = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings });
+    assert.equal(created.success, true);
+    assert.equal(created.data.room.settings.maxRounds, 5);
+    const { id: roomId, code } = created.data.room;
+    roomIds.push(roomId);
+    const privateAck = await privateHost.request("createRoom", {
+      token: tokenFor("Private"), username: "Private", settings: { ...settings, privacy: "private", password: "sala-privada" },
+    });
+    assert.equal(privateAck.success, true);
+    const privateRoom = privateAck.data.room;
+    roomIds.push(privateRoom.id);
+
+    assert.equal((await fetch(url)).status, 401);
+    assert.equal((await fetch(url, { headers: { Authorization: "Bearer invalid" } })).status, 403);
+    const expected = { id: roomId, code, name: "Sala de Host", categoryId: category, mode: "classic", playMode: "online",
+      impostorCount: 1, playerCount: 1, maxPlayers: 4 };
+    assert.deepEqual(await list(), [expected]);
+
+    assert.equal((await viewer.request("joinRoom", { code: privateRoom.code, listedRoomId: privateRoom.id, username: "Viewer", token: viewerToken })).code, "ROOM_UNAVAILABLE");
+    assert.equal((await viewer.request("joinRoom", { code, listedRoomId: privateRoom.id, username: "Viewer", token: viewerToken })).code, "ROOM_UNAVAILABLE");
+    assert.equal((await guest.request("joinRoom", { code, listedRoomId: roomId, username: "Guest" })).code, "AUTH_REQUIRED");
+    const joined = await viewer.request("joinRoom", { code, listedRoomId: roomId, username: "Viewer", token: viewerToken });
+    assert.equal(joined.data.session.roomId, roomId);
+    assert.equal(joined.data.room.settings.maxRounds, 5);
+    assert.equal(joined.data.room.players.find((p: { username: string }) => p.username === "Viewer").isGuest, false);
+    const guestJoin = await guest.request("joinRoom", { code, username: "Guest" });
+    assert.equal(guestJoin.data.room.players.find((p: { username: string }) => p.username === "Guest").isGuest, true);
+    assert.deepEqual(await list(), [{ ...expected, playerCount: 3 }]);
+
+    const room = getRoom(roomId)!;
+    room.settings.maxPlayers = 3;
+    assert.deepEqual(await list(), []);
+    room.settings.maxPlayers = 4;
+    const expiresAt = room.inactivityExpiresAt;
+    room.inactivityExpiresAt = Date.now() - 1;
+    assert.deepEqual(await list(), []);
+    room.inactivityExpiresAt = expiresAt;
+    for (const client of [host, viewer, guest]) assert.equal((await client.request("lobbyReady", { roomId })).success, true);
+    assert.equal((await host.request("startGame", { roomId })).success, true);
+    assert.equal((await guest.event("gameStarted")).room.settings.maxRounds, 5);
+    await guest.event("characterAssigned");
+    assert.equal((await viewer.request("getGameState", { roomId })).data.room.settings.maxRounds, 5);
+    assert.deepEqual(await list(), []);
+  } finally {
+    for (const roomId of roomIds) deleteRoom(roomId);
+    for (const client of clients) client.ws.close();
+    await new Promise<void>((resolve) => io.close(() => resolve()));
+  }
+});
 
 test("WebSocket real: chat sin ack, rechazo seguro y recuperación tras desconectar", { timeout: 10_000 }, async () => {
   const http = createServer();
@@ -101,6 +197,72 @@ test("WebSocket real: chat sin ack, rechazo seguro y recuperación tras desconec
     assert.equal(room.players.size, 2);
     assert.equal(room.players.get(host.id)!.isOnline, true);
     assert.equal((await restored.request("getGameState", { roomId })).success, true);
+  } finally {
+    if (roomId) deleteRoom(roomId);
+    for (const client of clients) client.ws.close();
+    await new Promise<void>((resolve) => io.close(() => resolve()));
+  }
+});
+
+test("WebSocket: actividad de escritura valida turno, fase, pertenencia y visibilidad de fantasmas", { timeout: 10_000 }, async () => {
+  const http = createServer();
+  const io = new Server(http, { transports: ["websocket"] });
+  registerSocketHandlers(io);
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const address = http.address();
+  assert(address && typeof address !== "string");
+  const clients: Awaited<ReturnType<typeof connect>>[] = [];
+  let roomId: string | undefined;
+  try {
+    for (let index = 0; index < 4; index++) clients.push(await connect(address.port));
+    const [host, ghost, otherGhost, outsider] = clients;
+    const room = createRoom(host.id, "Host", { category: "test", impostorCount: 1,
+      totalRounds: 2, maxPlayers: 3, privacy: "public", mode: "classic",
+      impostorsKnowEachOther: false, visibleVotes: false }, "", null, true, "Test");
+    roomId = room.id;
+    joinRoom(ghost.id, room.code, "Ghost", "", null, true);
+    joinRoom(otherGhost.id, room.code, "Other Ghost", "", null, true);
+    for (const client of [host, ghost, otherGhost]) {
+      const socket = io.sockets.sockets.get(client.id)!;
+      issueRoomSession(room, socket);
+      await socket.join(room.id);
+    }
+
+    room.status = "playing";
+    room.currentRound = 1;
+    room.gamePhase = "debate";
+    room.players.get(ghost.id)!.isAlive = false;
+    room.players.get(otherGhost.id)!.isAlive = false;
+    const chat = { roomId, round: 1, phase: "debate", active: true };
+    assert.equal((await outsider.request("typingActivity", chat)).code, "NOT_IN_ROOM");
+    assert.equal((await ghost.request("typingActivity", { ...chat, active: "yes" })).code, "INVALID_PAYLOAD");
+    assert.equal((await ghost.request("typingActivity", { ...chat, phase: "voting" })).code, "INVALID_PHASE");
+
+    assert.equal((await ghost.request("typingActivity", { ...chat, playerId: host.id, text: "privado" })).success, true);
+    assert.deepEqual(await otherGhost.event("playerTyping"), { ...chat, playerId: ghost.id, ttlMs: 2500 });
+    await host.request("getGameState", { roomId });
+    assert.equal(host.hasEvent("playerTyping"), false);
+    assert.equal(ghost.hasEvent("playerTyping"), false);
+
+    assert.equal((await host.request("typingActivity", chat)).success, true);
+    assert.equal((await ghost.event("playerTyping")).playerId, host.id);
+    assert.equal((await host.request("typingActivity", chat)).success, true);
+    await ghost.request("getGameState", { roomId });
+    assert.equal(ghost.hasEvent("playerTyping"), false);
+    await host.request("typingActivity", { ...chat, active: false });
+    assert.deepEqual(await ghost.event("playerTyping"), { ...chat, active: false, ttlMs: 0, playerId: host.id });
+
+    room.gamePhase = "word";
+    room.currentTurnIndex = 0;
+    room.turnOrder = [host.id];
+    const word = { ...chat, phase: "word", turnIndex: 0 };
+    assert.equal((await host.request("typingActivity", { ...word, turnIndex: 1 })).code, "INVALID_TURN");
+    assert.equal((await host.request("typingActivity", { ...word, round: 2 })).code, "INVALID_PHASE");
+    assert.equal((await ghost.request("typingActivity", word)).code, "INVALID_TURN");
+    assert.equal((await host.request("typingActivity", word)).success, true);
+    assert.deepEqual(await ghost.event("playerTyping"), { ...word, playerId: host.id, ttlMs: 2500 });
+    room.settings.playMode = "in_person";
+    assert.equal((await host.request("typingActivity", word)).code, "INVALID_MODE");
   } finally {
     if (roomId) deleteRoom(roomId);
     for (const client of clients) client.ws.close();

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import express from "express";
 import bcrypt from "bcryptjs";
 import { LoginTicket, OAuth2Client, type TokenPayload } from "google-auth-library";
@@ -17,6 +18,8 @@ Object.assign(process.env, {
 
 const { default: authRoutes } = await import("../../api/routes/auth.routes.ts");
 const { default: User } = await import("../../db/models/User.ts");
+const { default: sequelize } = await import("../../db/sequelize.ts");
+const { AccountSession } = await import("../accountSession.ts");
 const { verifyAccessToken } = await import("../accessToken.ts");
 const { env } = await import("../../config/env.ts");
 
@@ -90,6 +93,9 @@ test("login Google y compatibilidad con sesiones existentes", async (t) => {
   await t.test("primer acceso guarda solo identidad verificada y emite JWT para /me", async (s) => {
     const verify = s.mock.method(OAuth2Client.prototype, "verifyIdToken", async () => new LoginTicket("", identity));
     s.mock.method(User, "findOne", async () => null);
+    s.mock.method(sequelize, "transaction", async (_options: unknown, work: (transaction: object) => Promise<void>) => work({}));
+    s.mock.method(AccountSession, "destroy", async () => 0);
+    const stored = s.mock.method(AccountSession, "create", async (data: { token_hash: string; user_id: string; expires_at: Date }) => AccountSession.build(data));
     let created: Record<string, unknown> = {};
     s.mock.method(User, "create", async (values: Record<string, unknown>) => {
       created = values;
@@ -97,12 +103,35 @@ test("login Google y compatibilidad con sesiones existentes", async (t) => {
     });
     const response = await post({ credential: "google-id-token", name: "Falso", email: "falso@example.com" }, { Origin: "http://localhost:5173" });
     assert.equal(response.status, 200);
+    const setCookie = response.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /Max-Age=1209600/);
+    assert.match(setCookie, /HttpOnly/);
+    const cookie = setCookie.split(";")[0]!;
+    const cookieToken = cookie.split("=")[1]!;
+    const saved = stored.mock.calls[0]!.arguments[0] as { token_hash: string };
+    assert.equal(saved.token_hash, createHash("sha256").update(cookieToken).digest("hex"));
     assert.deepEqual(verify.mock.calls[0]!.arguments, [{ idToken: "google-id-token", audience: env.GOOGLE_CLIENT_ID }]);
     assert.equal(created.email, "player@gmail.com");
     assert.equal(created.google_sub, identity.sub);
     assert.equal(created.password_hash, null);
     assert.equal(created.username, identity.name);
     const result = await response.json();
+    assert.equal(JSON.stringify(result).includes(cookieToken), false);
+    const sessionQuery = s.mock.method(AccountSession, "findOne", async () => AccountSession.build({ token_hash: saved.token_hash, user_id: account().dataValues.id, expires_at: new Date() }));
+    s.mock.method(User, "findByPk", async () => account());
+    const cookiePost = (path: string, origin = "http://localhost:5173") => fetch(`${base}/${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: origin, Cookie: cookie }, body: "{}",
+    });
+    assert.equal((await cookiePost("refresh", "https://otro.example")).status, 403);
+    assert.equal(sessionQuery.mock.callCount(), 0);
+    const renewal = await cookiePost("refresh");
+    assert.equal(renewal.status, 200);
+    assert.equal(verifyAccessToken((await renewal.json()).token)?.id, account().get("id"));
+    const logout = await cookiePost("logout");
+    assert.equal(logout.status, 204);
+    assert.match(logout.headers.get("set-cookie") ?? "", /Expires=Thu, 01 Jan 1970/);
+    sessionQuery.mock.mockImplementation(async () => null);
+    assert.equal((await cookiePost("refresh")).status, 401);
     assert.equal(result.tokenType, "Bearer");
     assert.equal(result.expiresIn, 3600);
     assert.equal(result.user.isGuest, false);

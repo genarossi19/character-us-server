@@ -20,6 +20,7 @@ npm run dev
 - El arranque requiere `DB_CONNECTION_STRING`, `JWT_SECRET`, `ADMIN_EMAIL` y `ADMIN_HASH`. Usá un `COOKIE_SECRET` propio para AdminJS. El puerto por defecto es `3000`.
 - `CORS_ORIGIN` agrega orígenes separados por comas para HTTP y Socket.IO. Para probar desde otro dispositivo, agregá el origen LAN del frontend. El acceso desde localhost y desde el frontend de Render está configurado en [`env.ts`](src/config/env.ts).
 - `GOOGLE_CLIENT_ID` es opcional y debe coincidir con el del frontend. Habilitar Google requiere el esquema de usuarios descrito en [Arquitectura](docs/ARCHITECTURE.md#persistencia).
+- Para la sesión persistente de Google, aplicar [la migración PostgreSQL](migrations/account_sessions.sql) antes de arrancar esta versión. El runtime sigue usando `DB_CONNECTION_STRING`. La expiración es de 14 días desde el inicio de sesión. Vite usa un proxy para la cookie en desarrollo. El origen del frontend debe estar permitido en CORS.
 
 ## Verificación
 

@@ -90,16 +90,24 @@ test("creación valida playMode, conserva ambos modos y confirma settings en ack
   for (const mode of ["classic", "anonymous", "special"] as const) {
     for (const playMode of [undefined, "online", "in_person"] as const) {
       const client = f.connect(`creator-${++sequence}`);
-      const ack = await client.call("createRoom", { username: "Host", token, settings: { ...settings, mode, playMode } });
+      const ack = await client.call("createRoom", { username: "Host", token, settings: { ...settings, mode, playMode,
+        impostorsKnowEachOther: mode === "anonymous", visibleVotes: mode === "anonymous" } });
       assert.equal(ack.success, true);
       const created = getRoom(ack.data.room.id)!;
       try {
         assert.equal(created.settings.playMode, playMode ?? "online");
         assert.equal(ack.data.room.settings.playMode, playMode ?? "online");
         assert.equal(ack.data.room.settings.mode, mode);
+        const checkRules = (publicSettings: any) => {
+          assert.equal(publicSettings.impostorsKnowEachOther, mode === "classic");
+          assert.equal(publicSettings.visibleVotes, mode === "classic");
+        };
+        checkRules(created.settings);
+        checkRules(ack.data.room.settings);
         const guest = f.connect(`joiner-${sequence}`);
         const joined = await guest.call("joinRoom", { code: created.code, username: "Guest" });
         assert.equal(joined.data.room.settings.playMode, playMode ?? "online");
+        checkRules(joined.data.room.settings);
         await client.call("lobbyReady", { roomId: created.id });
         await guest.call("lobbyReady", { roomId: created.id });
         const third = f.connect(`third-${sequence}`);
@@ -110,6 +118,15 @@ test("creación valida playMode, conserva ambos modos y confirma settings en ack
         assert.equal(started.data.room.settings.playMode, playMode ?? "online");
         const gameStarted = f.events.find((e) => e.name === "gameStarted" && e.data.room.id === created.id)!;
         assert.equal(gameStarted.data.room.settings.playMode, playMode ?? "online");
+        checkRules(gameStarted.data.room.settings);
+        for (const event of f.events.filter((e) => e.name === "roomUpdated" && e.data.id === created.id)) {
+          checkRules(event.data.settings);
+        }
+        const state = await client.call("getGameState", { roomId: created.id });
+        checkRules(state.data.room.settings);
+        const recovered = await f.connect(`resumed-${sequence}`).call("resumeRoom", ack.data.session);
+        assert.equal(recovered.success, true);
+        checkRules(recovered.data.room.settings);
         assert.equal(f.events.filter((e) => e.name === "roomUpdated" && e.data.id === created.id)
           .every((e) => e.data.settings.playMode === (playMode ?? "online")), true);
         assert.equal(getGameSnapshot(created, ack.data.session.playerId).room.settings.playMode, playMode ?? "online");
@@ -286,7 +303,7 @@ test("recupera identidad, confirmaciones, deadlines y preparación antes de actu
 
 for (const visibleVotes of [false, true]) {
   test(`debate oral, votos, resultados, siguiente ronda y lobby conservan privacidad (visibleVotes=${visibleVotes})`, async (t) => {
-    const f = fixture(t, { visibleVotes });
+    const f = fixture(t, { mode: visibleVotes ? "classic" : "anonymous", visibleVotes });
     t.mock.method(GameHistory, "create", async () => ({ get: () => "history" }) as any);
     t.mock.method(GamePlayer, "create", async () => ({}) as any);
     await f.completeAll();
