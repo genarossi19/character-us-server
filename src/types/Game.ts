@@ -7,7 +7,7 @@ export type GamePhase =
   | "results"
   | "finished";
 
-export type GameMode = "classic" | "anonymous" | "special";
+export type GameMode = "classic" | "anonymous";
 export type PlayMode = "online" | "in_person";
 
 export type GameWinner = "innocent" | "impostor";
@@ -43,7 +43,6 @@ export interface PlayerState {
   isOnline: boolean;
   characterId: string | null;
   isImpostor: boolean;
-  isJoker: boolean;
   isDebateReady: boolean;
   isLobbyReady: boolean;
   hasSubmittedWord: boolean;
@@ -53,7 +52,15 @@ export interface PlayerState {
   disconnectedAt: number | null;
 }
 
+export interface LobbyEntry {
+  id: number;
+  kind: "chat" | "system";
+  username: string;
+  text: string;
+}
+
 export interface RoomState {
+  lobbyMessages: LobbyEntry[];
   selectedCharacter?: CharacterAssignment["character"];
   phaseExpiresAt?: number | null;
   turnExpiresAt?: number | null;
@@ -111,7 +118,6 @@ export interface RoundResult {
   round: number;
   eliminatedPlayer: PlayerPublic | null;
   wasImpostor: boolean;
-  wasJoker: boolean;
   votes: Record<string, string>;
   wordHints: WordHint[];
 }

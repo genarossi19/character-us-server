@@ -72,30 +72,8 @@ for (const playMode of ["online", "in_person"] as const) {
   }
 }
 
-test("Especial preserva su política y la proyección no reinterpreta reglas guardadas", () => {
-  for (const flag of [false, true]) {
-    const input = { ...settings, mode: "special" as const, impostorsKnowEachOther: flag, visibleVotes: flag };
-    const room = createRoom("host", "Host", input, "", null, true, "Test");
-    try {
-      assert.equal(room.settings.impostorsKnowEachOther, flag);
-      assert.equal(room.settings.visibleVotes, flag);
-      assert.equal(room.settings.playMode, "online");
-      assert.equal(input.playMode, undefined);
-      // Simula una sala anterior a la normalización que ya estaba en juego.
-      room.settings.mode = "classic";
-      room.settings.impostorsKnowEachOther = false;
-      room.settings.visibleVotes = false;
-      room.status = "playing";
-      const player = room.players.get("host")!;
-      player.characterId = "secret";
-      player.isImpostor = true;
-      const snapshot = getGameSnapshot(room, "host");
-      assert.equal(snapshot.room.settings.impostorsKnowEachOther, false);
-      assert.equal(snapshot.room.settings.visibleVotes, false);
-      assert.deepEqual(snapshot.characterAssignment?.impostorIds ?? [], []);
-    } finally { deleteRoom(room.id); }
-  }
-  for (const mode of [undefined, null, "invalid", 1]) {
+test("rechaza modalidades no admitidas", () => {
+  for (const mode of ["special", undefined, null, "invalid", 1]) {
     assert.throws(() => createRoom("host", "Host", { ...settings, mode } as any, "", null, true, "Test"), /Modo de juego inválido/);
   }
 });

@@ -48,6 +48,10 @@ export async function getUserStats(req: Request, res: Response) {
         "games_won",
         "times_impostor",
         "times_eliminated",
+        "impostor_wins",
+        "impostor_losses",
+        "innocent_wins",
+        "innocent_losses",
         "created_at",
       ],
     });
@@ -58,7 +62,7 @@ export async function getUserStats(req: Request, res: Response) {
 
     const recentGames = await GamePlayer.findAll({
       where: { user_id: id },
-      include: [{ model: GameHistory, as: "game" }],
+      include: [{ model: GameHistory, as: "game", attributes: { exclude: ["settings"] } }],
       order: [["created_at", "DESC"]],
       limit: 10,
     });

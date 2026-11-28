@@ -27,15 +27,14 @@ export interface RoomSession {
 export interface ResumeRoomPayload { roomId: string; resumeToken: string }
 export type RoomSnapshot = ReturnType<typeof import("../sockets/services/session.service.ts").getGameSnapshot>;
 
-export interface JoinRoomPayload {
-  code: number;
+export type JoinRoomPayload = {
   username: string;
-  /** Identifica la entrada seleccionada en el listado público. */
-  listedRoomId?: string;
-  /** JWT opcional. Sin él, el servidor une al jugador como invitado. */
   token?: string;
   password?: string;
-}
+} & (
+  | { code: number; listedRoomId?: string; inviteRoomId?: never }
+  | { inviteRoomId: string; code?: never; listedRoomId?: never }
+);
 
 export interface LobbyReadyPayload {
   roomId: string;
@@ -114,6 +113,7 @@ export interface SocketToServerEvents {
   resumeRoom: (payload: ResumeRoomPayload, ack: Ack<RoomSnapshot>) => void;
   getGameState: (payload: { roomId: string }, ack: Ack<RoomSnapshot>) => void;
   leaveRoom: (payload: LeaveRoomPayload, ack: Ack) => void;
+  sendLobbyMessage: (payload: SendChatMessagePayload, ack: Ack) => void;
   lobbyReady: (payload: LobbyReadyPayload, ack: Ack) => void;
   startGame: (payload: StartGamePayload, ack: Ack<{ room: RoomPublic }>) => void;
   kickPlayer: (payload: KickPlayerPayload, ack: Ack) => void;
@@ -173,6 +173,7 @@ export interface ServerToClientEvents {
 }
 
 export interface RoomPublic {
+  lobbyMessages?: import("./Game.ts").LobbyEntry[];
   id: string;
   code: number;
   hostId: string;

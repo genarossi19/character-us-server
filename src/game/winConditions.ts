@@ -15,8 +15,7 @@ export function checkWinConditions(room: RoomState): WinCheckResult {
   }
 
   const aliveImpostors = alive.filter((p) => p.isImpostor);
-  const aliveCrew = alive.filter((p) => !p.isImpostor && !p.isJoker);
-  const aliveJokers = alive.filter((p) => p.isJoker);
+  const aliveCrew = alive.filter((p) => !p.isImpostor);
 
   const impostorCount = aliveImpostors.length;
   const crewCount = aliveCrew.length;
@@ -25,7 +24,7 @@ export function checkWinConditions(room: RoomState): WinCheckResult {
     return { gameOver: true, winner: "innocent" };
   }
 
-  if (impostorCount >= crewCount && aliveJokers.length === 0) {
+  if (impostorCount >= crewCount) {
     return { gameOver: true, winner: "impostor" };
   }
 
@@ -39,7 +38,7 @@ export function checkWinConditions(room: RoomState): WinCheckResult {
 export function calculateVoteResult(
   votes: Map<string, string>,
   players: Map<string, PlayerState>
-): { eliminated: PlayerState | null; wasImpostor: boolean; wasJoker: boolean; isTie: boolean } {
+): { eliminated: PlayerState | null; wasImpostor: boolean; isTie: boolean } {
   const voteCounts = new Map<string, number>();
 
   for (const targetId of votes.values()) {
@@ -59,20 +58,19 @@ export function calculateVoteResult(
   }
 
   if (topCandidates.length !== 1 || maxVotes === 0) {
-    return { eliminated: null, wasImpostor: false, wasJoker: false, isTie: true };
+    return { eliminated: null, wasImpostor: false, isTie: true };
   }
 
   const eliminatedId = topCandidates[0];
   const eliminated = players.get(eliminatedId) ?? null;
 
   if (!eliminated) {
-    return { eliminated: null, wasImpostor: false, wasJoker: false, isTie: true };
+    return { eliminated: null, wasImpostor: false, isTie: true };
   }
 
   return {
     eliminated,
     wasImpostor: eliminated.isImpostor,
-    wasJoker: eliminated.isJoker,
     isTie: false,
   };
 }

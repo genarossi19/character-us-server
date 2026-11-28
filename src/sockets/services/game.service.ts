@@ -20,7 +20,7 @@ import {
 import { checkWinConditions, calculateVoteResult } from "../../game/winConditions.ts";
 import { getRandomCharacterByCategory } from "../../api/services/character/character.service.ts";
 import { closeRoom, getRoom, getPublicRoom, getCharacterAssignment, renewRoomInactivity, assignRoomHost } from "./room.service.ts";
-import { forgetSocket } from "./room.service.ts";
+import { appendLobbyEntry, forgetSocket } from "./room.service.ts";
 import { GAME_CONFIG } from "../../config/game.ts";
 import { v4 as uuidv4 } from "uuid";
 import GameHistory from "../../db/models/GameHistory.ts";
@@ -37,7 +37,6 @@ export function assignCharacters(room: RoomState): void {
   for (let i = 0; i < players.length; i++) {
     resetPlayerForNewRound(players[i]);
     players[i].isImpostor = impostorIndices.includes(i);
-    players[i].isJoker = false;
     players[i].isAlive = true;
     players[i].characterId = null;
   }
@@ -657,7 +656,6 @@ function finishVotingPhase(
         }
       : null,
     wasImpostor: result.wasImpostor,
-    wasJoker: result.wasJoker,
     votes: room.settings.visibleVotes ? votesRecord : {},
     wordHints,
   };
@@ -747,63 +745,29 @@ async function persistGameHistory(
     const roundResults = [...room.roundResults];
     const impostorCount = players.filter((p) => p.isImpostor).length;
 
-    const gameHistory = await GameHistory.create({
-      room_id: room.id,
-      category: room.settings.category,
-      winner,
-      total_rounds: room.currentRound,
-      player_count: players.length,
-      impostor_count: impostorCount,
-      settings: room.settings as unknown as Record<string, unknown>,
-    });
-
-    const gameId = gameHistory.get("id") as string;
-
-    for (const player of players) {
-      const lastRound = roundResults.find((r) => {
-        if (!r.eliminatedPlayer) return false;
-        return r.eliminatedPlayer.socketId === player.socketId;
-      });
-
-      await GamePlayer.create({
-        game_id: gameId,
-        user_id: player.userId,
-        player_name: player.username,
-        was_impostor: player.isImpostor,
-        was_eliminated: !player.isAlive,
-        survived: player.isAlive,
-        eliminated_round: lastRound ? lastRound.round : null,
-      });
-
-      if (player.userId && !player.isGuest) {
-        try {
-          const user = await User.findByPk(player.userId);
-          if (user) {
-            const updates: Record<string, number> = {
-              games_played: (user.get("games_played") as number) + 1,
-            };
-
-            if (winner === "innocent" && !player.isImpostor) {
-              updates.games_won = (user.get("games_won") as number) + 1;
-            }
-
-            if (player.isImpostor) {
-              updates.times_impostor =
-                (user.get("times_impostor") as number) + 1;
-            }
-
-            if (!player.isAlive) {
-              updates.times_eliminated =
-                (user.get("times_eliminated") as number) + 1;
-            }
-
-            await user.update(updates);
-          }
-        } catch (err) {
-          console.error("Error actualizando stats del usuario:", err);
-        }
+    const { password: _password, ...settings } = room.settings;
+    const history = {
+      room_id: room.id, category: settings.category, winner, total_rounds: room.currentRound,
+      player_count: players.length, impostor_count: impostorCount, settings,
+    };
+    await GameHistory.sequelize!.transaction(async transaction => {
+      const game = await GameHistory.create(history, { transaction });
+      for (const player of players) {
+        const elimination = roundResults.find(r => r.eliminatedPlayer?.socketId === player.socketId);
+        await GamePlayer.create({
+          game_id: game.get("id") as string, user_id: player.userId, player_name: player.username,
+          was_impostor: player.isImpostor, was_eliminated: !player.isAlive,
+          survived: player.isAlive, eliminated_round: elimination?.round ?? null,
+        }, { transaction });
+        if (!player.userId || player.isGuest) continue;
+        const role = player.isImpostor ? "impostor" : "innocent";
+        const won = winner === role;
+        await User.increment({
+          games_played: 1, games_won: Number(won), times_impostor: Number(player.isImpostor),
+          times_eliminated: Number(!player.isAlive), [role + (won ? "_wins" : "_losses")]: 1,
+        }, { where: { id: player.userId }, transaction });
       }
-    }
+    });
   } catch (error) {
     console.error("Error persistiendo historial de partida:", error);
   }
@@ -853,6 +817,7 @@ function finishGame(
     impostorIds: Array.from(room.players.values()).filter((player) => player.isImpostor).map((player) => player.socketId),
   });
 
+  room.lobbyMessages = [];
   room.status = "waiting";
   room.selectedCharacter = null;
   room.gamePhase = "waiting";
@@ -870,7 +835,6 @@ function finishGame(
     player.isLobbyReady = false;
     player.isAlive = true;
     player.isImpostor = false;
-    player.isJoker = false;
     player.isDebateReady = false;
     player.characterId = null;
     player.hasSubmittedWord = false;
@@ -906,6 +870,7 @@ export function handlePlayerDisconnect(
     if (currentPlayer && !currentPlayer.isOnline) {
       const wasHost = currentPlayer.isHost;
 
+      appendLobbyEntry(room, currentPlayer.username, "abandonó la partida.");
       room.players.delete(socketId);
       forgetSocket(socketId);
 

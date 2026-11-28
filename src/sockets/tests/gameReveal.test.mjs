@@ -41,7 +41,7 @@ test("gameEnded reveals all impostors only at the end and preserves public playe
     const players = new Map(ids.map((id, index) => [id, {
       socketId: id, username: id, avatarUrl: `/${id}.webp`, userId: null, isGuest: true,
       isHost: index === 0, isAlive: true, isOnline: true, hasVoted: false, isLobbyReady: true,
-      isImpostor: index < impostorCount, isJoker: false, hasSubmittedWord: true, word: "pista",
+      isImpostor: index < impostorCount, hasSubmittedWord: true, word: "pista",
     }]));
     const room = { id: "room", players, votes: new Map(), roundResults: [], chatMessages: [],
       gamePhase: "word", status: "playing", currentRound: 1,

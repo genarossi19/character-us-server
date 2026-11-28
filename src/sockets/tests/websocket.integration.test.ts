@@ -87,14 +87,16 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
   t.mock.method(Character, "findAll", async () => [{ id: "character", name: "Test", imageUrl: null }]);
 
   try {
-    for (let index = 0; index < 4; index++) clients.push(await connect(address.port));
-    const [host, viewer, guest, privateHost] = clients;
+    for (let index = 0; index < 6; index++) clients.push(await connect(address.port));
+    const [host, viewer, guest, privateHost, inPersonHost, invited] = clients;
     const category = "11111111-1111-4111-8111-111111111111";
     const settings = { category, maxPlayers: 4, impostorCount: 1, totalRounds: 1, maxRounds: 5,
       mode: "classic", playMode: "online", privacy: "public", visibleVotes: true, impostorsKnowEachOther: true };
     assert.deepEqual(await list(), []);
     const unbalanced = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings: { ...settings, impostorCount: 2 } });
     assert.equal(unbalanced.code, "INVALID_SETTINGS");
+    const removedMode = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings: { ...settings, mode: "special" } });
+    assert.equal(removedMode.code, "INVALID_SETTINGS");
     for (const invalid of [0, 4, 3.5, "5"]) {
       const rejected = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings: { ...settings, maxRounds: invalid } });
       assert.equal(rejected.code, "INVALID_SETTINGS");
@@ -110,12 +112,38 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
     assert.equal(privateAck.success, true);
     const privateRoom = privateAck.data.room;
     roomIds.push(privateRoom.id);
+    const inPersonAck = await inPersonHost.request("createRoom", {
+      token: tokenFor("Presencial"), username: "Presencial", settings: { ...settings, playMode: "in_person" },
+    });
+    assert.equal(inPersonAck.success, true);
+    const inPersonRoom = inPersonAck.data.room;
+    roomIds.push(inPersonRoom.id);
+    assert.equal(inPersonRoom.settings.privacy, "private");
+    assert.equal("lobbyMessages" in inPersonRoom, false);
+    assert.equal((await inPersonHost.request("sendLobbyMessage", { roomId: inPersonRoom.id, message: "Hola" })).code, "INVALID_MODE");
+
 
     assert.equal((await fetch(url)).status, 401);
     assert.equal((await fetch(url, { headers: { Authorization: "Bearer invalid" } })).status, 403);
     const expected = { id: roomId, code, name: "Sala de Host", categoryId: category, mode: "classic", playMode: "online",
       impostorCount: 1, playerCount: 1, maxPlayers: 4 };
     assert.deepEqual(await list(), [expected]);
+    const listedInPersonJoin = await viewer.request("joinRoom", {
+      code: inPersonRoom.code, listedRoomId: inPersonRoom.id, username: "Viewer", token: viewerToken,
+    });
+    assert.equal(listedInPersonJoin.code, "ROOM_UNAVAILABLE");
+    const invitation = { inviteRoomId: privateRoom.id, username: "Invitado" };
+    assert.equal((await invited.request("joinRoom", { ...invitation, inviteRoomId: String(privateRoom.code) })).code, "INVALID_ROOM_ID");
+    assert.equal((await invited.request("joinRoom", { ...invitation, code: privateRoom.code })).code, "INVALID_ROOM_ID");
+    assert.equal((await invited.request("joinRoom", { ...invitation, listedRoomId: privateRoom.id })).code, "INVALID_ROOM_ID");
+    assert.equal((await invited.request("joinRoom", { ...invitation, inviteRoomId: "00000000-0000-4000-8000-000000000001" })).code, "ROOM_NOT_FOUND");
+    assert.equal((await invited.request("joinRoom", invitation)).code, "WRONG_PASSWORD");
+    const inviteJoin = await invited.request("joinRoom", { ...invitation, password: "sala-privada" });
+    assert.equal(inviteJoin.success, true);
+    assert.equal(inviteJoin.data.session.roomId, privateRoom.id);
+    assert.equal("password" in inviteJoin.data.room.settings, false);
+
+
 
     assert.equal((await viewer.request("joinRoom", { code: privateRoom.code, listedRoomId: privateRoom.id, username: "Viewer", token: viewerToken })).code, "ROOM_UNAVAILABLE");
     assert.equal((await viewer.request("joinRoom", { code, listedRoomId: privateRoom.id, username: "Viewer", token: viewerToken })).code, "ROOM_UNAVAILABLE");

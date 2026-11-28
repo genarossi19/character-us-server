@@ -36,7 +36,7 @@ classDiagram
         +host_id : UUID [FK]
         +type : enum('public','private')
         +mode : enum('virtual','in_person')
-        +mode_variant : enum('classic','anonymous','special')
+        +mode_variant : enum('classic','anonymous')
         +impostors_know_each_other : boolean
         +impostor_count : int
         +max_players : int

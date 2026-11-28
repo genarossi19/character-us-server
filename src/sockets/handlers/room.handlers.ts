@@ -23,6 +23,7 @@ import {
   renewRoomInactivity,
   clearRoomInactivity,
   assignRoomHost,
+  appendLobbyEntry,
 } from "../services/room.service.ts";
 import { canStartGame, getMinimumPlayers, isHost } from "../../game/stateMachine.ts";
 import { startCharacterPhase, handlePlayerDisconnect, checkMidGameRemoval } from "../services/game.service.ts";
@@ -121,7 +122,7 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
           !Number.isInteger(settings.impostorCount) || settings.impostorCount < 1 ||
           settings.impostorCount >= settings.maxPlayers ||
           !Number.isInteger(settings.totalRounds) || settings.totalRounds < 1 ||
-          !["classic", "anonymous", "special"].includes(settings.mode) ||
+          !["classic", "anonymous"].includes(settings.mode) ||
           (settings.playMode !== undefined && !["online", "in_person"].includes(settings.playMode)) ||
           !["public", "private"].includes(settings.privacy) ||
           typeof settings.visibleVotes !== "boolean" || typeof settings.impostorsKnowEachOther !== "boolean" ||
@@ -167,7 +168,13 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
         return ack({ success: false, message: "El nombre de usuario es requerido", code: "INVALID_USERNAME" });
       }
 
-      if (!Number.isInteger(payload.code) || payload.code < 100_000 || payload.code > 999_999) {
+      if (payload.inviteRoomId !== undefined) {
+        if (typeof payload.inviteRoomId !== "string" || !UUID_RE.test(payload.inviteRoomId) ||
+            payload.code !== undefined || payload.listedRoomId !== undefined) {
+          return ack({ success: false, message: "El enlace de invitación no es válido", code: "INVALID_ROOM_ID" });
+        }
+      } else if (typeof payload.code !== "number" || !Number.isInteger(payload.code) ||
+                 payload.code < GAME_CONFIG.ROOM.CODE_MIN || payload.code > GAME_CONFIG.ROOM.CODE_MAX) {
         return ack({ success: false, message: "El código de sala debe tener 6 dígitos", code: "INVALID_ROOM_CODE" });
       }
 
@@ -205,7 +212,7 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
 
       const result = joinRoomService(
         getPlayerId(socket),
-        payload.code,
+        payload.inviteRoomId === undefined ? payload.code : payload.inviteRoomId.toLowerCase(),
         payload.username.trim(),
         "",
         identity.userId,
@@ -273,6 +280,7 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
 
       const { room, player, wasHost } = result;
 
+      appendLobbyEntry(room, player.username, "abandonó la partida.");
       socket.leave(room.id);
       socket.leave(player.socketId);
       delete socket.data.playerId;
@@ -300,12 +308,29 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
     }
   });
 
+  onAction(socket, "sendLobbyMessage", (payload: { roomId: string; message: string }, ack) => {
+    const room = getRoom(payload.roomId);
+    const player = room?.players.get(getPlayerId(socket));
+    if (!room || !player?.isOnline) return ack({ success: false, code: "NOT_IN_ROOM", message: "No estás conectado a esta sala" });
+    if (room.status !== "waiting") return ack({ success: false, code: "ROOM_NOT_WAITING", message: "La partida ya comenzó" });
+    if (room.settings.playMode === "in_person") {
+      return ack({ success: false, code: "INVALID_MODE", message: "El chat no está disponible en modo presencial" });
+    }
+    const message = payload.message.trim();
+    if (message.length > 300) return ack({ success: false, code: "INVALID_MESSAGE", message: "El máximo es de 300 caracteres" });
+    appendLobbyEntry(room, player.username, message, "chat");
+    renewRoomInactivity(io, room);
+    io.to(room.id).emit("roomUpdated", getPublicRoom(room));
+    ack({ success: true });
+  });
+
   onAction(socket, "lobbyReady", (payload: LobbyReadyPayload, ack) => {
     const room = getRoom(payload.roomId);
     if (!room) return ack({ success: false, code: "ROOM_NOT_FOUND", message: "Sala no encontrada" });
     const player = room.players.get(getPlayerId(socket));
     if (!player || !player.isOnline) return ack({ success: false, code: "NOT_IN_ROOM", message: "No estás conectado a esta sala" });
     if (room.status !== "waiting") return ack({ success: false, code: "ROOM_NOT_WAITING", message: "La partida ya comenzó" });
+    if (!player.isLobbyReady) appendLobbyEntry(room, player.username, "está listo.");
     player.isLobbyReady = true;
     renewRoomInactivity(io, room);
     io.to(room.id).emit("roomUpdated", getPublicRoom(room));
@@ -371,6 +396,7 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
         return ack({ success: false, message: "Jugador no encontrado", code: "PLAYER_NOT_FOUND" });
       }
 
+      appendLobbyEntry(room, target.username, "fue expulsado de la sala.");
       removePlayerFromRoom(payload.targetId);
 
       const targetSocket = io.sockets.sockets.get(target.connectionSocketId || payload.targetId);

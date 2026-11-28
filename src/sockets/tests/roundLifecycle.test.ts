@@ -38,6 +38,7 @@ test("conserva personaje y roles entre rondas y vuelve al mismo lobby al ganar",
     categories.push(options.where.category_id);
     return [{ id: `character-${++draw}`, name: "Personaje", imageUrl: null }] as any;
   });
+  t.mock.method(GameHistory.sequelize!, "transaction", async (run: any) => run({}));
   t.mock.method(GameHistory, "create", async () => ({ get: () => "history-id" }) as any);
   t.mock.method(GamePlayer, "create", async () => ({}) as any);
   let random = 0;
@@ -114,7 +115,7 @@ test("el inicio exige mayoría inocente en todas las modalidades y cantidades de
   const { room } = setup();
   const player = room.players.get("host")!;
   try {
-    for (const mode of ["classic", "anonymous", "special"] as const) {
+    for (const mode of ["classic", "anonymous"] as const) {
       room.settings.mode = mode;
       for (const impostorCount of [1, 2, 3]) {
         room.settings.impostorCount = impostorCount;
@@ -133,6 +134,7 @@ test("el inicio exige mayoría inocente en todas las modalidades y cantidades de
 
 test("la mayoría inocente puede seguir tras un empate de votos, pero 2 contra 2 termina sin otra ronda", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(GameHistory.sequelize!, "transaction", async (run: any) => run({}));
   t.mock.method(GameHistory, "create", async () => ({ get: () => "history-id" }) as any);
   t.mock.method(GamePlayer, "create", async () => ({}) as any);
   const { room, io, events } = setup();
@@ -173,6 +175,7 @@ for (const outcome of ["round_limit", "innocent"] as const) {
   test(`la última votación decide antes de aplicar el límite de rondas: ${outcome}`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const { room, io, events } = setup();
+    t.mock.method(GameHistory.sequelize!, "transaction", async (run: any) => run({}));
     t.mock.method(GameHistory, "create", async () => ({ get: () => "history-id" }) as any);
     t.mock.method(GamePlayer, "create", async () => ({}) as any);
     try {

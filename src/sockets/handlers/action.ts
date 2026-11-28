@@ -24,6 +24,7 @@ export function onAction(
       const input = payload as Record<string, unknown>;
       const fields: Record<string, [string, string]> = {
         submitWord: ["word", "INVALID_WORD"],
+        sendLobbyMessage: ["message", "INVALID_MESSAGE"],
         sendChatMessage: ["message", "INVALID_MESSAGE"],
         votePlayer: ["targetId", "INVALID_PAYLOAD"],
         changeAvatar: ["avatarId", "INVALID_AVATAR"],

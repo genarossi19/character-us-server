@@ -12,7 +12,7 @@ export function getRoom(roomId: string): RoomState | undefined {
 }
 
 export function isPublicRoomJoinable(room: RoomState, now = Date.now()): boolean {
-  return room.settings.privacy === "public" && !room.settings.password &&
+  return room.settings.playMode !== "in_person" && room.settings.privacy === "public" && !room.settings.password &&
     room.status === "waiting" && room.players.size > 0 && room.players.size < room.settings.maxPlayers &&
     (room.inactivityExpiresAt === null || room.inactivityExpiresAt > now);
 }
@@ -95,18 +95,22 @@ export function generateGamePin(): number {
 
 /** Solo se aplica al crear; las partidas en curso conservan sus reglas guardadas. */
 export function normalizeModeRules(settings: RoomSettingsInput): RoomSettings {
-  if (!["classic", "anonymous", "special"].includes(settings.mode)) {
+  if (!["classic", "anonymous"].includes(settings.mode)) {
     throw new Error("Modo de juego inválido");
   }
   if (settings.playMode !== undefined && !["online", "in_person"].includes(settings.playMode)) {
     throw new Error("Tipo de partida inválido");
   }
-  const normalized = { ...settings, playMode: settings.playMode ?? "online", maxRounds: settings.maxRounds ?? null };
-  if (settings.mode === "classic" || settings.mode === "anonymous") {
-    const visible = settings.mode === "classic";
-    return { ...normalized, impostorsKnowEachOther: visible, visibleVotes: visible };
-  }
-  return normalized;
+  const playMode = settings.playMode ?? "online";
+  const visible = settings.mode === "classic";
+  return {
+    ...settings,
+    playMode,
+    privacy: playMode === "in_person" ? "private" : settings.privacy,
+    maxRounds: settings.maxRounds ?? null,
+    impostorsKnowEachOther: visible,
+    visibleVotes: visible,
+  };
 }
 
 /** Proyección privada compartida por asignación inicial y recuperación. */
@@ -146,7 +150,6 @@ export function createRoom(
     isOnline: true,
     characterId: null,
     isImpostor: false,
-    isJoker: false,
     isDebateReady: false,
     isLobbyReady: false,
     hasSubmittedWord: false,
@@ -179,8 +182,10 @@ export function createRoom(
     votes: new Map(),
     roundResults: [],
     chatMessages: [],
+    lobbyMessages: [],
   };
 
+  appendLobbyEntry(room, host.username, "se unió a la partida.");
   rooms.set(roomId, room);
   pinMap.set(code, roomId);
   socketToRoom.set(hostSocketId, roomId);
@@ -192,14 +197,14 @@ export function createRoom(
 
 export function joinRoom(
   socketId: string,
-  code: number,
+  roomCodeOrId: number | string,
   username: string,
   avatarUrl: string,
   userId: string | null,
   isGuest: boolean,
   password?: string
 ): { room: RoomState; error?: string } {
-  const room = getRoomByCode(code);
+  const room = typeof roomCodeOrId === "number" ? getRoomByCode(roomCodeOrId) : getRoom(roomCodeOrId);
 
   if (!room) {
     return { room: null as unknown as RoomState, error: "Sala no encontrada" };
@@ -236,7 +241,6 @@ export function joinRoom(
     isOnline: true,
     characterId: null,
     isImpostor: false,
-    isJoker: false,
     isDebateReady: false,
     isLobbyReady: false,
     hasSubmittedWord: false,
@@ -246,6 +250,7 @@ export function joinRoom(
     disconnectedAt: null,
   };
 
+  appendLobbyEntry(room, username, "se unió a la partida.");
   room.players.set(socketId, player);
   socketToRoom.set(socketId, room.id);
 
@@ -364,6 +369,14 @@ export function clearRoomInactivity(room: RoomState): void {
   room.inactivityExpiresAt = null;
 }
 
+export function appendLobbyEntry(room: RoomState, username: string, text: string, kind: "chat" | "system" = "system") {
+  if (room.status !== "waiting" || room.settings.playMode === "in_person") return;
+  const entries = room.lobbyMessages;
+  const id = (entries[entries.length - 1]?.id ?? 0) + 1;
+  entries.push({ id, kind, username, text });
+  if (entries.length > 50) entries.shift();
+}
+
 export function getPublicRoom(room: RoomState) {
   const { password: _password, ...publicSettings } = room.settings;
   return {
@@ -372,6 +385,7 @@ export function getPublicRoom(room: RoomState) {
     hostId: room.hostId,
     name: room.name,
     settings: publicSettings,
+    ...(room.status === "waiting" && room.settings.playMode !== "in_person" && { lobbyMessages: room.lobbyMessages }),
     players: Array.from(room.players.values()).map((p) => ({
       socketId: p.socketId,
       userId: p.userId,

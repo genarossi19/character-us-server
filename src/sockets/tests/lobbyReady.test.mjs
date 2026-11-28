@@ -20,14 +20,14 @@ function fixture() {
   const players = new Map(["host", "guest-a", "guest-b"].map((id, index) => [id, {
     socketId: id, username: id, isHost: index === 0, isOnline: true, isLobbyReady: false, isGuest: index !== 0,
   }]));
-  const room = { id: "room", hostId: "host", players, settings: { impostorCount: 1 }, status: "waiting" };
+  const room = { lobbyMessages: [], id: "room", hostId: "host", players, settings: { impostorCount: 1 }, status: "waiting" };
   const events = [];
   const io = { to: () => ({ emit: (name, data) => events.push({ name, data }) }) };
   let starts = 0;
   const handlers = load("../handlers/room.handlers.ts", {
     "./action.ts": action,
     "../../game/stateMachine.ts": machine,
-    "../services/room.service.ts": { getRoom: (id) => id === room.id ? room : undefined, renewRoomInactivity() {}, clearRoomInactivity() {}, getPublicRoom: (room) => ({ ...room, players: [...room.players.values()].map((p) => ({ ...p })) }) },
+    "../services/room.service.ts": { appendLobbyEntry: load("../services/room.service.ts", { uuid: {}, "../../config/game.ts": config }).appendLobbyEntry, getRoom: (id) => id === room.id ? room : undefined, renewRoomInactivity() {}, clearRoomInactivity() {}, getPublicRoom: (room) => ({ ...room, players: [...room.players.values()].map((p) => ({ ...p })) }) },
     "../services/game.service.ts": { startCharacterPhase: () => starts++ },
     "../../auth/accessToken.ts": {}, "../../db/models/User.ts": {}, "../../config/game.ts": config,
     "../services/session.service.ts": { getPlayerId: (socket) => socket.data.playerId },
@@ -132,4 +132,23 @@ test("disconnect clears lobby readiness; reconnect does not silently mark the pl
   game.handlePlayerReconnect(io, f.room, "guest-a");
   assert.equal(player.isOnline, true);
   assert.equal(player.isLobbyReady, false);
+});
+test("lobby chat accepts members, rejects invalid sends and keeps only the latest 50 entries", () => {
+  const f = fixture();
+  const send = (id, message) => f.act(id, "sendLobbyMessage", { roomId: "room", message });
+  assert.equal(send("outsider", "hola").code, "NOT_IN_ROOM");
+  assert.equal(send("guest-a", " ").code, "INVALID_MESSAGE");
+  assert.equal(send("guest-a", "a".repeat(301)).code, "INVALID_MESSAGE");
+  f.act("host", "lobbyReady");
+  f.act("host", "lobbyReady");
+  assert.equal(f.room.lobbyMessages.length, 1);
+  for (let i = 0; i < 51; i++) assert.equal(send("guest-a", " hola ").success, true);
+  assert.equal(f.room.lobbyMessages.length, 50);
+  const last = f.events.at(-1).data.lobbyMessages.at(-1);
+  assert.equal(last.username, "guest-a");
+  assert.equal(last.text, "hola");
+  assert.equal(last.kind, "chat");
+  assert.equal(last.id, 52);
+  f.room.status = "playing";
+  assert.equal(send("guest-a", "hola").code, "ROOM_NOT_WAITING");
 });

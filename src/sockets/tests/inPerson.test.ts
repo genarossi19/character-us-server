@@ -87,7 +87,7 @@ test("creación valida playMode, conserva ambos modos y confirma settings en ack
   const token = createAccessToken({ id: "user", username: "Host", email: "test@example.com", gamesPlayed: 0,
     gamesWon: 0, timesImpostor: 0, timesEliminated: 0 });
   let sequence = 0;
-  for (const mode of ["classic", "anonymous", "special"] as const) {
+  for (const mode of ["classic", "anonymous"] as const) {
     for (const playMode of [undefined, "online", "in_person"] as const) {
       const client = f.connect(`creator-${++sequence}`);
       const ack = await client.call("createRoom", { username: "Host", token, settings: { ...settings, mode, playMode,
@@ -98,6 +98,15 @@ test("creación valida playMode, conserva ambos modos y confirma settings en ack
         assert.equal(created.settings.playMode, playMode ?? "online");
         assert.equal(ack.data.room.settings.playMode, playMode ?? "online");
         assert.equal(ack.data.room.settings.mode, mode);
+        const expectedPrivacy = playMode === "in_person" ? "private" : "public";
+        assert.equal(created.settings.privacy, expectedPrivacy);
+        assert.equal(ack.data.room.settings.privacy, expectedPrivacy);
+        if (playMode === "in_person") {
+          assert.equal("lobbyMessages" in ack.data.room, false);
+          const message = await client.call("sendLobbyMessage", { roomId: created.id, message: "Hola" });
+          assert.equal(message.code, "INVALID_MODE");
+          assert.deepEqual(created.lobbyMessages, []);
+        }
         const checkRules = (publicSettings: any) => {
           assert.equal(publicSettings.impostorsKnowEachOther, mode === "classic");
           assert.equal(publicSettings.visibleVotes, mode === "classic");
@@ -304,6 +313,7 @@ test("recupera identidad, confirmaciones, deadlines y preparación antes de actu
 for (const visibleVotes of [false, true]) {
   test(`debate oral, votos, resultados, siguiente ronda y lobby conservan privacidad (visibleVotes=${visibleVotes})`, async (t) => {
     const f = fixture(t, { mode: visibleVotes ? "classic" : "anonymous", visibleVotes });
+    t.mock.method(GameHistory.sequelize!, "transaction", async (run: any) => run({}));
     t.mock.method(GameHistory, "create", async () => ({ get: () => "history" }) as any);
     t.mock.method(GamePlayer, "create", async () => ({}) as any);
     await f.completeAll();

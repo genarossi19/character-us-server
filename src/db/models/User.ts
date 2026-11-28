@@ -9,13 +9,18 @@ export interface UserType {
   google_sub: string | null;
   games_played: number;
   games_won: number;
+  impostor_wins: number;
+  impostor_losses: number;
+  innocent_wins: number;
+  innocent_losses: number;
+
   times_impostor: number;
   times_eliminated: number;
 }
 
 type UserCreationAttributes = Optional<
   UserType,
-  "id" | "games_played" | "games_won" | "times_impostor" | "times_eliminated" | "google_sub"
+  "id" | "games_played" | "games_won" | "times_impostor" | "times_eliminated" | "google_sub" | "impostor_wins" | "impostor_losses" | "innocent_wins" | "innocent_losses"
 >;
 
 const User = sequelize.define<Model<UserType, UserCreationAttributes>>(
@@ -45,6 +50,10 @@ const User = sequelize.define<Model<UserType, UserCreationAttributes>>(
       allowNull: true,
       unique: true,
     },
+    impostor_wins: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    impostor_losses: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    innocent_wins: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    innocent_losses: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     games_played: {
       type: DataTypes.INTEGER,
       allowNull: false,
