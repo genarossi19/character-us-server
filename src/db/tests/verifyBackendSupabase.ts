@@ -1,5 +1,6 @@
 import sequelize from "../sequelize.ts";
 import { QueryTypes } from "sequelize";
+import bcrypt from "bcryptjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import User from "../models/User.ts";
@@ -216,21 +217,21 @@ async function verifyAuthFlow(): Promise<void> {
   const username = `verify_${suffix}`;
   const email = `${username}@example.invalid`;
   const password = "VerificationPass123";
-  let userId: string | null = null;
+  const userId = crypto.randomUUID();
 
   try {
-    const signup = await fetchJson("/api/auth/signup", {
+    await User.create({
+      id: userId, username, email,
+      password_hash: await bcrypt.hash(password, 12),
+      email_verified_at: new Date(),
+    });
+
+    const duplicate = await fetchJson("/api/auth/signup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, email, password, confirmPassword: password }),
     });
-    assert(signup.status === 201, `POST /api/auth/signup devolvio ${signup.status}`);
-    assert(isRecord(signup.body), "POST /api/auth/signup no devolvio un objeto");
-    assert(typeof signup.body.token === "string", "POST /api/auth/signup no devolvio token");
-    assert(isRecord(signup.body.user), "POST /api/auth/signup no devolvio usuario");
-    assert(typeof signup.body.user.id === "string", "POST /api/auth/signup no devolvio user.id");
-    userId = signup.body.user.id;
-    console.log("[OK] POST /api/auth/signup");
+    assert(duplicate.status === 409, `El registro duplicado devolvio ${duplicate.status}`);
 
     const login = await fetchJson("/api/auth/login", {
       method: "POST",
@@ -249,10 +250,8 @@ async function verifyAuthFlow(): Promise<void> {
     assert(currentUser.body.user.id === userId, "GET /api/auth/me devolvio un usuario distinto");
     console.log("[OK] GET /api/auth/me");
   } finally {
-    if (userId) {
-      await User.destroy({ where: { id: userId } });
-      console.log("[OK] Usuario temporal de verificación eliminado");
-    }
+    await User.destroy({ where: { id: userId } });
+    console.log("[OK] Usuario temporal de verificación eliminado");
   }
 }
 
@@ -263,8 +262,11 @@ async function main(): Promise<void> {
   await verifyModel("users", () => User.findOne(), [
     "id",
     "username",
+    "display_name",
     "email",
     "password_hash",
+    "google_sub",
+    "email_verified_at",
     "games_played",
     "games_won",
     "times_impostor",

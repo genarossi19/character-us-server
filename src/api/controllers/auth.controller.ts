@@ -1,14 +1,20 @@
 import type { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
+import { UniqueConstraintError } from "sequelize";
 import { env } from "../../config/env.ts";
 import { GoogleAuthError, verifyGoogleCredential } from "../../auth/google.ts";
 import { findOrCreateGoogleUser } from "../services/auth/google.service.ts";
-import User from "../../db/models/User.ts";
+import User, { findUserByEmail, hasVerifiedEmail } from "../../db/models/User.ts";
+import { emailSchema, newPasswordFields, passwordMismatch, passwordsMatch, validationErrors } from "../../auth/credentials.ts";
+import { otpSchema, OTP_RESEND_SECONDS } from "../../auth/otp.ts";
+import { resendVerificationOtp, startEmailVerification, verifyAccountEmail } from "../services/auth/emailVerification.service.ts";
+import { isOtpEmailConfigured, OtpEmailError } from "../services/auth/otpEmail.service.ts";
 import { findAccountSession, isAccountSessionRequest, issueAccountSession, revokeAccountSession } from "../../auth/accountSession.ts";
 import {
   ACCESS_TOKEN_EXPIRES_IN_SECONDS,
   createAccessToken,
+  toAuthUser,
   type AuthUser,
 } from "../../auth/accessToken.ts";
 
@@ -22,49 +28,24 @@ const signupSchema = z
       .regex(/^[a-zA-Z0-9_]+$/, {
         error: "El nombre de usuario solo puede usar letras, números y guion bajo, sin espacios.",
       }),
-    email: z
-      .string({ error: "Ingresa tu correo electrónico." })
-      .trim()
-      .email({ error: "Ingresa un correo electrónico válido." })
-      .transform((value) => value.toLowerCase()),
-    password: z
-      .string({ error: "Ingresa una contraseña." })
-      .min(8, { error: "La contraseña debe tener al menos 8 caracteres." })
-      .max(72, { error: "La contraseña puede tener hasta 72 caracteres." }),
-    confirmPassword: z.string({ error: "Confirma tu contraseña." }),
+    email: emailSchema,
+    ...newPasswordFields,
   })
-  .refine(({ password, confirmPassword }) => password === confirmPassword, {
-    message: "Las contraseñas no coinciden",
-    path: ["confirmPassword"],
-  });
+  .refine(passwordsMatch, passwordMismatch);
 
 const loginSchema = z.object({
-  email: z
-    .string({ error: "Ingresa tu correo electrónico." })
-    .trim()
-    .email({ error: "Ingresa un correo electrónico válido." })
-    .transform((value) => value.toLowerCase()),
+  email: emailSchema,
   password: z
     .string({ error: "Ingresa tu contraseña." })
     .min(1, { error: "Ingresa tu contraseña." })
     .max(72, { error: "La contraseña puede tener hasta 72 caracteres." }),
 });
 
-function validationErrors(error: z.ZodError): Record<string, string[]> {
-  return z.flattenError(error).fieldErrors;
-}
-
-function toAuthUser(user: { get(attribute: string): unknown }): AuthUser {
-  return {
-    id: user.get("id") as string,
-    username: user.get("username") as string,
-    email: user.get("email") as string,
-    gamesPlayed: user.get("games_played") as number,
-    gamesWon: user.get("games_won") as number,
-    timesImpostor: user.get("times_impostor") as number,
-    timesEliminated: user.get("times_eliminated") as number,
-  };
-}
+const verificationTokenSchema = z.object({
+  verificationToken: z.string({ error: "Se requiere una autorización de verificación." })
+    .regex(/^[a-f0-9]{64}$/, { error: "La autorización de verificación no es válida." }),
+});
+const verifyEmailSchema = verificationTokenSchema.extend({ otp: otpSchema });
 
 function authResponse(user: AuthUser) {
   return {
@@ -94,7 +75,7 @@ export async function googleLogin(req: Request, res: Response) {
   try {
     const identity = await verifyGoogleCredential(parsed.data.credential);
     const user = await findOrCreateGoogleUser(identity);
-    const authUser = toAuthUser(user);
+    const authUser = toAuthUser(user.dataValues);
     if (origin) await issueAccountSession(req, res, authUser.id);
     return res.json(authResponse(authUser));
   } catch (error) {
@@ -113,8 +94,8 @@ export async function refreshGoogleSession(req: Request, res: Response) {
   try {
     const userId = await findAccountSession(req);
     const user = userId ? await User.findByPk(userId) : null;
-    if (!user) return res.status(401).json({ message: "La sesión ya no está disponible." });
-    return res.json(authResponse(toAuthUser(user)));
+    if (!user?.get("google_sub")) return res.status(401).json({ message: "La sesión ya no está disponible." });
+    return res.json(authResponse(toAuthUser(user.dataValues)));
   } catch {
     return res.status(503).json({ message: "No pudimos renovar la sesión en este momento." });
   }
@@ -131,7 +112,14 @@ export async function closeGoogleSession(req: Request, res: Response) {
   }
 }
 
+export function checkSignup(_req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  if (!isOtpEmailConfigured()) return verificationUnavailable(res);
+  return res.status(204).end();
+}
+
 export async function signup(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -143,26 +131,28 @@ export async function signup(req: Request, res: Response) {
   const { username, email, password } = parsed.data;
 
   try {
-    const existing = await User.findOne({ where: { email } });
+    const existing = await findUserByEmail(email);
     if (existing) {
-      return res.status(409).json({ message: "El email ya está registrado" });
+      return duplicateEmail(res);
     }
+    if (!isOtpEmailConfigured()) return verificationUnavailable(res);
 
     const passwordHash = await bcrypt.hash(password, 12);
-    const user = await User.create({
-      username,
-      email,
-      password_hash: passwordHash,
-    });
-
-    return res.status(201).json(authResponse(toAuthUser(user)));
+    const verificationToken = await startEmailVerification({ email, passwordHash, userId: null, username });
+    return verificationPending(res, 202, verificationToken);
   } catch (error) {
-    console.error("Error al crear usuario:", error);
-    return res.status(500).json({ message: "No pudimos crear tu cuenta. Intenta nuevamente." });
+    if (!(error instanceof OtpEmailError)) console.error("Error interno al solicitar el registro.");
+    return verificationUnavailable(res);
   }
 }
 
+function duplicateEmail(res: Response) {
+  const message = "El correo electrónico ya está registrado.";
+  return res.status(409).json({ message, errors: { email: [message] } });
+}
+
 export async function login(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -174,38 +164,115 @@ export async function login(req: Request, res: Response) {
   const { email, password } = parsed.data;
 
   try {
-    const user = await User.findOne({ where: { email } });
+    const user = await findUserByEmail(email);
     if (!user) {
       return res.status(401).json({ message: "El correo o la contraseña no son correctos." });
     }
 
-    const passwordHash = user.get("password_hash") as string | null;
-    const validPassword = passwordHash ? await bcrypt.compare(password, passwordHash) : false;
-    if (!validPassword) {
+    const { id, password_hash: passwordHash, google_sub: googleSub } = user.dataValues;
+    if (googleSub || !passwordHash || !await bcrypt.compare(password, passwordHash)) {
       return res.status(401).json({ message: "El correo o la contraseña no son correctos." });
     }
 
-    return res.json(authResponse(toAuthUser(user)));
+    if (!hasVerifiedEmail(user)) {
+      if (!isOtpEmailConfigured()) return verificationUnavailable(res);
+      const verificationToken = await startEmailVerification({ email, passwordHash, userId: id, username: null });
+      return verificationPending(res, 403, verificationToken);
+    }
+    return res.json(authResponse(toAuthUser(user.dataValues)));
   } catch (error) {
-    console.error("Error al iniciar sesión:", error);
+    if (error instanceof OtpEmailError) return verificationUnavailable(res);
+    console.error("Error interno al iniciar sesión.");
     return res.status(500).json({ message: "No pudimos iniciar sesión. Intenta nuevamente." });
   }
 }
 
-export async function getCurrentUser(req: Request, res: Response) {
-  if (!req.user) {
-    return res.status(401).json({ message: "Inicia sesión para continuar." });
+function verificationRateLimited(res: Response) {
+  return res.set("Retry-After", String(OTP_RESEND_SECONDS)).status(429).json({
+    code: "VERIFICATION_RATE_LIMITED",
+    message: "Espera antes de volver a solicitar un código.",
+    retryAfterSeconds: OTP_RESEND_SECONDS,
+  });
+}
+
+function verificationPending(res: Response, status: 202 | 403, verificationToken: string | null) {
+  if (!verificationToken) return verificationRateLimited(res);
+  return res.status(status).json({
+    code: "EMAIL_VERIFICATION_REQUIRED",
+    message: "Ingresa el código que enviamos a tu correo para confirmar tu cuenta.",
+    verificationToken,
+    retryAfterSeconds: OTP_RESEND_SECONDS,
+  });
+}
+
+function verificationUnavailable(res: Response) {
+  return res.status(503).json({ message: "La verificación de correo no está disponible en este momento." });
+}
+
+export async function verifyEmail(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  const parsed = verifyEmailSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: "Revisa los campos marcados.", errors: validationErrors(parsed.error) });
+  }
+  try {
+    const account = await verifyAccountEmail(parsed.data.verificationToken, parsed.data.otp);
+    if (!account) return res.status(400).json({ code: "INVALID_OTP", message: "El código es incorrecto o ya no está disponible." });
+    return res.json(authResponse(toAuthUser(account.dataValues)));
+  } catch (error) {
+    if (error instanceof UniqueConstraintError) return duplicateEmail(res);
+    console.error("Error interno al verificar correo.");
+    return verificationUnavailable(res);
+  }
+}
+
+export async function resendEmailVerification(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  const parsed = verificationTokenSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: "Revisa los campos marcados.", errors: validationErrors(parsed.error) });
+  }
+  if (!isOtpEmailConfigured()) return verificationUnavailable(res);
+  try {
+    const result = await resendVerificationOtp(parsed.data.verificationToken);
+    if (result === "limited") return verificationRateLimited(res);
+    if (result === "expired") {
+      return res.status(400).json({
+        code: "INVALID_VERIFICATION_TOKEN",
+        message: "La autorización venció o ya se usó. Vuelve al registro o al inicio de sesión.",
+      });
+    }
+    return res.status(202).json({ message: "Solicitaste un nuevo código.", retryAfterSeconds: OTP_RESEND_SECONDS });
+  } catch (error) {
+    if (!(error instanceof OtpEmailError)) console.error("Error interno al reenviar un código de verificación.");
+    return verificationUnavailable(res);
+  }
+}
+
+export function getCurrentUser(req: Request, res: Response) {
+  if (!req.user) return res.status(401).json({ message: "Inicia sesión para continuar." });
+  return res.json({ user: { ...req.user, isGuest: false } });
+}
+
+const displayNameSchema = z.object({
+  name: z.string().trim().min(1).max(60).regex(/^[^\p{Cc}]+$/u),
+}).strict();
+
+export async function updateDisplayName(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  if (!req.user) return res.status(401).json({ message: "Inicia sesión para continuar." });
+
+  const parsed = displayNameSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: "Ingresa un nombre de 1 a 60 caracteres, sin saltos de línea." });
   }
 
+  const { name } = parsed.data;
   try {
-    const user = await User.findByPk(req.user.id);
-    if (!user) {
-      return res.status(401).json({ message: "Tu cuenta ya no está disponible. Inicia sesión nuevamente." });
-    }
-
-    return res.json({ user: { ...toAuthUser(user), isGuest: false } });
-  } catch (error) {
-    console.error("Error al obtener usuario:", error);
-    return res.status(500).json({ message: "No pudimos cargar tu perfil. Intenta nuevamente." });
+    const [updated] = await User.update({ display_name: name }, { where: { id: req.user.id }, logging: false });
+    if (!updated) return res.status(404).json({ message: "No se encontró tu cuenta." });
+    return res.json({ name });
+  } catch {
+    return res.status(503).json({ message: "No pudimos guardar tu nombre. Intenta nuevamente." });
   }
 }

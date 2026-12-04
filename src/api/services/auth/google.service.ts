@@ -1,5 +1,5 @@
 import { UniqueConstraintError } from "sequelize";
-import User from "../../../db/models/User.ts";
+import User, { findUserByEmail } from "../../../db/models/User.ts";
 import { GoogleAuthError, type GoogleIdentity } from "../../../auth/google.ts";
 
 export async function findOrCreateGoogleUser(identity: GoogleIdentity) {
@@ -12,7 +12,7 @@ export async function findOrCreateGoogleUser(identity: GoogleIdentity) {
     return existing;
   }
 
-  const emailOwner = await User.findOne({ where: { email: identity.email } });
+  const emailOwner = await findUserByEmail(identity.email);
   if (emailOwner) {
     if (
       emailOwner.get("password_hash") === null &&

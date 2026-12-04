@@ -1,7 +1,5 @@
 import { Sequelize } from "sequelize";
-import dotenv from "dotenv";
-
-dotenv.config();
+import { nodeEnv } from "../config/loadEnv.ts";
 
 if (!process.env.DB_CONNECTION_STRING) {
   throw new Error("DB_CONNECTION_STRING no está definida en el .env");
@@ -9,7 +7,7 @@ if (!process.env.DB_CONNECTION_STRING) {
 
 const sequelize = new Sequelize(process.env.DB_CONNECTION_STRING, {
   dialect: "postgres",
-  logging: process.env.NODE_ENV !== "production" ? console.log : false,
+  logging: nodeEnv !== "production" ? console.log : false,
   dialectOptions: {
     ssl: {
       require: true,

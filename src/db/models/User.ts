@@ -4,9 +4,11 @@ import sequelize from "../sequelize.ts";
 export interface UserType {
   id: string;
   username: string;
+  display_name?: string | null;
   email: string;
   password_hash: string | null;
   google_sub: string | null;
+  email_verified_at: Date | null;
   games_played: number;
   games_won: number;
   impostor_wins: number;
@@ -20,7 +22,7 @@ export interface UserType {
 
 type UserCreationAttributes = Optional<
   UserType,
-  "id" | "games_played" | "games_won" | "times_impostor" | "times_eliminated" | "google_sub" | "impostor_wins" | "impostor_losses" | "innocent_wins" | "innocent_losses"
+  "id" | "games_played" | "games_won" | "times_impostor" | "times_eliminated" | "google_sub" | "email_verified_at" | "impostor_wins" | "impostor_losses" | "innocent_wins" | "innocent_losses"
 >;
 
 const User = sequelize.define<Model<UserType, UserCreationAttributes>>(
@@ -35,6 +37,7 @@ const User = sequelize.define<Model<UserType, UserCreationAttributes>>(
       type: DataTypes.STRING(100),
       allowNull: false,
     },
+    display_name: { type: DataTypes.STRING(60), allowNull: true },
     email: {
       type: DataTypes.STRING,
       allowNull: false,
@@ -49,6 +52,10 @@ const User = sequelize.define<Model<UserType, UserCreationAttributes>>(
       type: DataTypes.STRING,
       allowNull: true,
       unique: true,
+    },
+    email_verified_at: {
+      type: DataTypes.DATE,
+      allowNull: true,
     },
     impostor_wins: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     impostor_losses: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
@@ -84,3 +91,14 @@ const User = sequelize.define<Model<UserType, UserCreationAttributes>>(
 );
 
 export default User;
+
+export function hasVerifiedEmail(user: { get(attribute: string): unknown }): boolean {
+  return Boolean(user.get("google_sub") || user.get("email_verified_at"));
+}
+
+export function findUserByEmail(email: string) {
+  return User.findOne({
+    where: sequelize.where(sequelize.fn("lower", sequelize.col("email")), email),
+    logging: false,
+  });
+}

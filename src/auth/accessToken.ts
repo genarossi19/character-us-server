@@ -1,17 +1,32 @@
 import { randomUUID } from "node:crypto";
 import jwt, { type JwtPayload } from "jsonwebtoken";
 import { env } from "../config/env.ts";
+import type { UserType } from "../db/models/User.ts";
 
 export const ACCESS_TOKEN_EXPIRES_IN_SECONDS = 60 * 60;
 
 export interface AuthUser {
   id: string;
   username: string;
+  name?: string;
   email: string;
   gamesPlayed: number;
   gamesWon: number;
   timesImpostor: number;
   timesEliminated: number;
+}
+
+export function toAuthUser(user: UserType): AuthUser {
+  return {
+    id: user.id,
+    username: user.username,
+    ...(user.display_name ? { name: user.display_name } : {}),
+    email: user.email,
+    gamesPlayed: user.games_played,
+    gamesWon: user.games_won,
+    timesImpostor: user.times_impostor,
+    timesEliminated: user.times_eliminated,
+  };
 }
 
 interface AccessTokenPayload extends JwtPayload {

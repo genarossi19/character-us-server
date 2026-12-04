@@ -34,7 +34,7 @@ const io = new SocketIOServer(server, {
   cors: {
     origin: env.CORS_ORIGINS,
     credentials: true,
-    methods: ["GET", "POST"],
+    methods: ["GET", "POST", "PATCH"],
   },
   transports: ["websocket"],
   pingTimeout: 60_000,

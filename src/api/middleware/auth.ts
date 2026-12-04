@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
-import { verifyAccessToken, type AuthUser } from "../../auth/accessToken.ts";
+import { toAuthUser, verifyAccessToken, type AuthUser } from "../../auth/accessToken.ts";
 import { env } from "../../config/env.ts";
+import User, { hasVerifiedEmail } from "../../db/models/User.ts";
 
 export type AuthPayload = AuthUser;
 
@@ -17,7 +18,7 @@ function getBearerToken(req: Request): string | null {
   return scheme === "Bearer" && token ? token : null;
 }
 
-function getAuthenticatedUser(req: Request, res: Response): AuthPayload | null {
+async function getAuthenticatedUser(req: Request, res: Response): Promise<AuthPayload | null> {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ message: "Inicia sesión para continuar." });
@@ -30,19 +31,33 @@ function getAuthenticatedUser(req: Request, res: Response): AuthPayload | null {
     return null;
   }
 
-  return user;
+  try {
+    const account = await User.findByPk(user.id, { logging: false });
+    if (!account) {
+      res.status(401).json({ message: "Tu cuenta ya no está disponible. Inicia sesión nuevamente." });
+      return null;
+    }
+    if (!hasVerifiedEmail(account)) {
+      res.status(403).json({ code: "EMAIL_VERIFICATION_REQUIRED", message: "Verifica tu correo al iniciar sesión." });
+      return null;
+    }
+    return toAuthUser(account.dataValues);
+  } catch {
+    res.status(503).json({ message: "No pudimos comprobar tu cuenta en este momento." });
+    return null;
+  }
 }
 
-export function authenticateToken(req: Request, res: Response, next: NextFunction) {
-  const user = getAuthenticatedUser(req, res);
+export async function authenticateToken(req: Request, res: Response, next: NextFunction) {
+  const user = await getAuthenticatedUser(req, res);
   if (!user) return;
 
   req.user = user;
   next();
 }
 
-export function authenticateAdmin(req: Request, res: Response, next: NextFunction) {
-  const user = getAuthenticatedUser(req, res);
+export async function authenticateAdmin(req: Request, res: Response, next: NextFunction) {
+  const user = await getAuthenticatedUser(req, res);
   if (!user) return;
 
   if (user.email !== env.ADMIN_EMAIL) {

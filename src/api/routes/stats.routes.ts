@@ -1,9 +1,11 @@
 import { Router } from "express";
-import { getLeaderboard, getUserStats } from "../controllers/stats.controller.ts";
+import { getLeaderboard, getMyStats, getUserStats } from "../controllers/stats.controller.ts";
+import { authenticateToken } from "../middleware/auth.ts";
 
 const router = Router();
 
 router.get("/leaderboard", getLeaderboard);
+router.get("/me", authenticateToken, getMyStats);
 router.get("/user/:id", getUserStats);
 
 export default router;

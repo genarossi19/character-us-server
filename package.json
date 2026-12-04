@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "nodemon",
     "build": "tsc",
-    "test:auth": "node --test src/auth/tests/google.test.ts",
-    "start": "node dist/index.js",
+    "test:auth": "node --test src/auth/tests/*.test.ts",
+    "start": "node --env-file=.env.production dist/index.js",
     "verify:supabase": "ts-node src/db/tests/verifyBackendSupabase.ts"
   },
   "dependencies": {

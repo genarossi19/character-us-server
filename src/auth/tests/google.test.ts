@@ -232,6 +232,7 @@ test("login Google y compatibilidad con sesiones existentes", async (t) => {
   await t.test("login con contraseña existente sigue funcionando", async (s) => {
     const user = account();
     user.set("google_sub", null);
+    user.set("email_verified_at", new Date());
     user.set("password_hash", await bcrypt.hash("valid-password", 4));
     s.mock.method(User, "findOne", async () => user);
     const response = await fetch(`${base}/login`, {
