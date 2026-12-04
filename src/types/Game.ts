@@ -118,6 +118,7 @@ export interface RoundResult {
   round: number;
   eliminatedPlayer: PlayerPublic | null;
   wasImpostor: boolean;
+  remainingImpostors?: number;
   votes: Record<string, string>;
   wordHints: WordHint[];
 }

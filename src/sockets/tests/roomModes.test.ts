@@ -43,7 +43,7 @@ for (const playMode of ["online", "in_person"] as const) {
       assert.equal(getPublicRoom(room).players.some((p) => "isImpostor" in p || "characterId" in p), false);
 
       startVotingPhase(io, room);
-      const victim = players.find((p) => !p.isImpostor)!;
+      const [victim] = impostors;
       const other = players.find((p) => p !== victim)!;
       for (const voter of players) {
         const target = voter === victim ? other : victim;
@@ -62,6 +62,9 @@ for (const playMode of ["online", "in_person"] as const) {
         assert.equal(Object.keys(event.data.votes).length > 0, mode === "classic");
       }
       const result = events.find((e) => e.name === "roundResults")!.data;
+      assert.equal(result.wasImpostor, true);
+      assert.equal(result.remainingImpostors, 1);
+      assert.equal("impostorIds" in result, false);
       assert.equal(Object.keys(result.votes).length, mode === "classic" ? 7 : 0);
       assert.deepEqual(getGameSnapshot(room, other.socketId).roundResults, [result]);
       if (mode === "anonymous") {

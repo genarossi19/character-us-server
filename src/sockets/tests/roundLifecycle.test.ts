@@ -10,6 +10,7 @@ import Character from "../../db/models/Character.ts";
 import GameHistory from "../../db/models/GameHistory.ts";
 import GamePlayer from "../../db/models/GamePlayer.ts";
 import { canStartGame } from "../../game/stateMachine.ts";
+import { checkWinConditions } from "../../game/winConditions.ts";
 
 function setup() {
   const room = createRoom("host", "Host", {
@@ -168,6 +169,37 @@ test("la mayoría inocente puede seguir tras un empate de votos, pero 2 contra 2
   } finally {
     deleteRoom(room.id);
     t.mock.timers.reset();
+  }
+});
+
+test("la victoria usa los roles vivos y distingue la paridad que permite seguir jugando", () => {
+  const { room } = setup();
+  const player = room.players.get("host")!;
+  try {
+    for (const impostorsKnowEachOther of [true, false]) {
+      const scenarios = [
+        { impostors: 0, innocents: 3, winner: "innocent" },
+        { impostors: 2, innocents: 0, winner: "impostor" },
+        { impostors: 3, innocents: 2, winner: "impostor" },
+        { impostors: 2, innocents: 2, winner: impostorsKnowEachOther ? "impostor" : undefined },
+        { impostors: 1, innocents: 1, winner: "impostor" },
+        { impostors: 1, innocents: 2, winner: undefined },
+      ];
+      const settings = { ...room.settings, impostorsKnowEachOther };
+      for (const { impostors, innocents, winner } of scenarios) {
+        const total = impostors + innocents;
+        const players = new Map(Array.from({ length: total + 1 }, (_, index) => {
+          const socketId = String(index);
+          return [socketId, { ...player, socketId, isAlive: index < total, isImpostor: index < impostors || index === total }];
+        }));
+        const result = checkWinConditions({ ...room, settings, players });
+        assert.equal(result.winner, winner);
+        assert.equal(result.gameOver, winner !== undefined);
+        assert.equal(result.remainingImpostors, impostors);
+      }
+    }
+  } finally {
+    deleteRoom(room.id);
   }
 });
 

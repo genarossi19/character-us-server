@@ -185,12 +185,13 @@ export function createRoom(
     lobbyMessages: [],
   };
 
+  host.avatarUrl = GAME_CONFIG.AVATARS.find((avatar) => avatar.imageUrl === avatarUrl)?.imageUrl
+    ?? assignRandomAvatar(room);
+
   appendLobbyEntry(room, host.username, "se unió a la partida.");
   rooms.set(roomId, room);
   pinMap.set(code, roomId);
   socketToRoom.set(hostSocketId, roomId);
-
-  host.avatarUrl = assignRandomAvatar(room);
 
   return room;
 }

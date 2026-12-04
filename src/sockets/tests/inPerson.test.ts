@@ -82,7 +82,8 @@ test("creación valida playMode, conserva ambos modos y confirma settings en ack
   const f = fixture(t);
   // La creación necesita aleatoriedad real para no colisionar con el PIN del fixture.
   t.mock.restoreAll();
-  t.mock.method(User, "findByPk", async () => ({ get: () => "Host" }) as any);
+  t.mock.method(User, "findByPk", async () =>
+    User.build({ username: "Host", email: "test@example.com", password_hash: null, google_sub: "google-host" }));
   t.mock.method(Character, "findAll", async () => [{ id: "character", name: "Test", imageUrl: null }] as any);
   const token = createAccessToken({ id: "user", username: "Host", email: "test@example.com", gamesPlayed: 0,
     gamesWon: 0, timesImpostor: 0, timesEliminated: 0 });

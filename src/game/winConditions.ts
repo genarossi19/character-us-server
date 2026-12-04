@@ -4,35 +4,27 @@ import { getAlivePlayers } from "./stateMachine.ts";
 export interface WinCheckResult {
   gameOver: boolean;
   winner?: GameWinner;
+  remainingImpostors: number;
 }
 
 export function checkWinConditions(room: RoomState): WinCheckResult {
   const alive = getAlivePlayers(room);
-  const aliveCount = alive.length;
+  const remainingImpostors = alive.filter((player) => player.isImpostor).length;
+  const remainingInnocents = alive.length - remainingImpostors;
 
-  if (aliveCount === 0) {
-    return { gameOver: true, winner: "impostor" };
+  if (remainingImpostors === 0) {
+    return { gameOver: true, winner: "innocent", remainingImpostors };
   }
 
-  const aliveImpostors = alive.filter((p) => p.isImpostor);
-  const aliveCrew = alive.filter((p) => !p.isImpostor);
+  // En un 1 a 1, cada jugador solo puede votar al otro.
+  const hasDecisiveParity = remainingImpostors === remainingInnocents &&
+    (remainingImpostors === 1 || room.settings.impostorsKnowEachOther);
 
-  const impostorCount = aliveImpostors.length;
-  const crewCount = aliveCrew.length;
-
-  if (impostorCount === 0) {
-    return { gameOver: true, winner: "innocent" };
+  if (remainingImpostors > remainingInnocents || hasDecisiveParity) {
+    return { gameOver: true, winner: "impostor", remainingImpostors };
   }
 
-  if (impostorCount >= crewCount) {
-    return { gameOver: true, winner: "impostor" };
-  }
-
-  if (aliveCount <= 1) {
-    return { gameOver: true, winner: "impostor" };
-  }
-
-  return { gameOver: false };
+  return { gameOver: false, remainingImpostors };
 }
 
 export function calculateVoteResult(

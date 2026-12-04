@@ -28,7 +28,7 @@ import {
 import { canStartGame, getMinimumPlayers, isHost } from "../../game/stateMachine.ts";
 import { startCharacterPhase, handlePlayerDisconnect, checkMidGameRemoval } from "../services/game.service.ts";
 import { verifyAccessToken } from "../../auth/accessToken.ts";
-import User from "../../db/models/User.ts";
+import User, { hasVerifiedEmail } from "../../db/models/User.ts";
 import { GAME_CONFIG } from "../../config/game.ts";
 import { getPlayerId, issueRoomSession } from "../services/session.service.ts";
 
@@ -65,6 +65,9 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
         },
       };
     }
+    if (!hasVerifiedEmail(user)) {
+      return { error: { message: "Verifica tu correo al iniciar sesión.", code: "AUTH_INVALID" } };
+    }
 
     const currentUsername = user.get("username") as string;
     if (payload.username.trim() !== currentUsername) {
@@ -93,6 +96,9 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
       const user = await User.findByPk(authenticatedUser.id);
       if (!user) {
         return ack({ success: false, message: "La sesión ya no corresponde a un usuario activo", code: "AUTH_INVALID" });
+      }
+      if (!hasVerifiedEmail(user)) {
+        return ack({ success: false, message: "Verifica tu correo al iniciar sesión.", code: "AUTH_INVALID" });
       }
 
       const currentUsername = user.get("username") as string;
@@ -142,7 +148,7 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
         getPlayerId(socket),
         payload.username.trim(),
         payload.settings,
-        "",
+        payload.avatarUrl ?? "",
         authenticatedUser.id,
         false,
         `Sala de ${payload.username}`

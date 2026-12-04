@@ -83,7 +83,10 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
     assert.equal(response.headers.get("cache-control"), "private, no-store");
     return (await response.json()).rooms;
   };
-  t.mock.method(User, "findByPk", async (id: string) => ({ get: () => id }));
+  t.mock.method(User, "findByPk", async (id: string) => User.build({
+    id, username: id, email: `${id}@example.com`, password_hash: null,
+    google_sub: id === "Unverified" ? null : `google-${id}`,
+  }));
   t.mock.method(Character, "findAll", async () => [{ id: "character", name: "Test", imageUrl: null }]);
 
   try {
@@ -93,6 +96,12 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
     const settings = { category, maxPlayers: 4, impostorCount: 1, totalRounds: 1, maxRounds: 5,
       mode: "classic", playMode: "online", privacy: "public", visibleVotes: true, impostorsKnowEachOther: true };
     assert.deepEqual(await list(), []);
+    const unverifiedToken = tokenFor("Unverified");
+    const deniedList = await fetch(url, { headers: { Authorization: `Bearer ${unverifiedToken}` } });
+    assert.equal(deniedList.status, 403);
+    assert.equal((await deniedList.json()).code, "EMAIL_VERIFICATION_REQUIRED");
+    const deniedCreate = await host.request("createRoom", { token: unverifiedToken, username: "Unverified", settings });
+    assert.equal(deniedCreate.code, "AUTH_INVALID");
     const unbalanced = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings: { ...settings, impostorCount: 2 } });
     assert.equal(unbalanced.code, "INVALID_SETTINGS");
     const removedMode = await host.request("createRoom", { token: tokenFor("Host"), username: "Host", settings: { ...settings, mode: "special" } });
@@ -106,11 +115,16 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
     assert.equal(created.data.room.settings.maxRounds, 5);
     const { id: roomId, code } = created.data.room;
     roomIds.push(roomId);
+    const deniedJoin = await viewer.request("joinRoom", { code, username: "Unverified", token: unverifiedToken });
+    assert.equal(deniedJoin.code, "AUTH_INVALID");
+    const hostAvatarUrl = "/avatars/pirata.webp";
     const privateAck = await privateHost.request("createRoom", {
+      avatarUrl: hostAvatarUrl,
       token: tokenFor("Private"), username: "Private", settings: { ...settings, privacy: "private", password: "sala-privada" },
     });
     assert.equal(privateAck.success, true);
     const privateRoom = privateAck.data.room;
+    assert.equal(privateRoom.players[0].avatarUrl, hostAvatarUrl);
     roomIds.push(privateRoom.id);
     const inPersonAck = await inPersonHost.request("createRoom", {
       token: tokenFor("Presencial"), username: "Presencial", settings: { ...settings, playMode: "in_person" },
@@ -141,6 +155,10 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
     const inviteJoin = await invited.request("joinRoom", { ...invitation, password: "sala-privada" });
     assert.equal(inviteJoin.success, true);
     assert.equal(inviteJoin.data.session.roomId, privateRoom.id);
+    const invitedPlayer = inviteJoin.data.room.players.find((player: { socketId: string }) =>
+      player.socketId === inviteJoin.data.session.playerId);
+    assert.ok(invitedPlayer);
+    assert.notEqual(invitedPlayer.avatarUrl, hostAvatarUrl);
     assert.equal("password" in inviteJoin.data.room.settings, false);
 
 

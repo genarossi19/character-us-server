@@ -638,6 +638,7 @@ function finishVotingPhase(
     votesRecord[v] = t;
   }
 
+  const winCheck = checkWinConditions(room);
   const roundResult: RoundResult = {
     round: room.currentRound,
     eliminatedPlayer: result.eliminated
@@ -656,6 +657,7 @@ function finishVotingPhase(
         }
       : null,
     wasImpostor: result.wasImpostor,
+    ...(result.wasImpostor ? { remainingImpostors: winCheck.remainingImpostors } : {}),
     votes: room.settings.visibleVotes ? votesRecord : {},
     wordHints,
   };
@@ -663,8 +665,6 @@ function finishVotingPhase(
   room.roundResults.push(roundResult);
 
   io.to(room.id).emit("roundResults", roundResult);
-
-  const winCheck = checkWinConditions(room);
 
   if (winCheck.gameOver && winCheck.winner) {
     finishGame(io, room, winCheck.winner);
