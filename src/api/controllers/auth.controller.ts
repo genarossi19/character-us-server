@@ -7,16 +7,11 @@ import { GoogleAuthError, verifyGoogleCredential } from "../../auth/google.ts";
 import { findOrCreateGoogleUser } from "../services/auth/google.service.ts";
 import User, { findUserByEmail, hasVerifiedEmail } from "../../db/models/User.ts";
 import { emailSchema, newPasswordFields, passwordMismatch, passwordsMatch, validationErrors } from "../../auth/credentials.ts";
-import { otpSchema, OTP_RESEND_SECONDS } from "../../auth/otp.ts";
+import { EMAIL_VERIFICATION_RESEND_SECONDS, otpSchema } from "../../auth/otp.ts";
 import { resendVerificationOtp, startEmailVerification, verifyAccountEmail } from "../services/auth/emailVerification.service.ts";
 import { isOtpEmailConfigured, OtpEmailError } from "../services/auth/otpEmail.service.ts";
 import { findAccountSession, isAccountSessionRequest, issueAccountSession, revokeAccountSession } from "../../auth/accountSession.ts";
-import {
-  ACCESS_TOKEN_EXPIRES_IN_SECONDS,
-  createAccessToken,
-  toAuthUser,
-  type AuthUser,
-} from "../../auth/accessToken.ts";
+import { authResponse, toAuthUser } from "../../auth/accessToken.ts";
 
 const signupSchema = z
   .object({
@@ -46,15 +41,6 @@ const verificationTokenSchema = z.object({
     .regex(/^[a-f0-9]{64}$/, { error: "La autorización de verificación no es válida." }),
 });
 const verifyEmailSchema = verificationTokenSchema.extend({ otp: otpSchema });
-
-function authResponse(user: AuthUser) {
-  return {
-    user: { ...user, isGuest: false },
-    token: createAccessToken(user),
-    tokenType: "Bearer" as const,
-    expiresIn: ACCESS_TOKEN_EXPIRES_IN_SECONDS,
-  };
-}
 
 const googleSchema = z.object({ credential: z.string().trim().min(1).max(16_384) });
 
@@ -133,7 +119,7 @@ export async function signup(req: Request, res: Response) {
   try {
     const existing = await findUserByEmail(email);
     if (existing) {
-      return duplicateEmail(res);
+      return duplicateEmail(res, !hasVerifiedEmail(existing));
     }
     if (!isOtpEmailConfigured()) return verificationUnavailable(res);
 
@@ -146,8 +132,10 @@ export async function signup(req: Request, res: Response) {
   }
 }
 
-function duplicateEmail(res: Response) {
-  const message = "El correo electrónico ya está registrado.";
+function duplicateEmail(res: Response, pendingVerification = false) {
+  const message = pendingVerification
+    ? "El correo ya está registrado. Inicia sesión con tu contraseña para verificarlo."
+    : "El correo electrónico ya está registrado.";
   return res.status(409).json({ message, errors: { email: [message] } });
 }
 
@@ -187,11 +175,11 @@ export async function login(req: Request, res: Response) {
   }
 }
 
-function verificationRateLimited(res: Response) {
-  return res.set("Retry-After", String(OTP_RESEND_SECONDS)).status(429).json({
+function verificationRateLimited(res: Response, retryAfterSeconds = EMAIL_VERIFICATION_RESEND_SECONDS) {
+  return res.set("Retry-After", String(retryAfterSeconds)).status(429).json({
     code: "VERIFICATION_RATE_LIMITED",
     message: "Espera antes de volver a solicitar un código.",
-    retryAfterSeconds: OTP_RESEND_SECONDS,
+    retryAfterSeconds,
   });
 }
 
@@ -201,7 +189,7 @@ function verificationPending(res: Response, status: 202 | 403, verificationToken
     code: "EMAIL_VERIFICATION_REQUIRED",
     message: "Ingresa el código que enviamos a tu correo para confirmar tu cuenta.",
     verificationToken,
-    retryAfterSeconds: OTP_RESEND_SECONDS,
+    retryAfterSeconds: EMAIL_VERIFICATION_RESEND_SECONDS,
   });
 }
 
@@ -216,9 +204,9 @@ export async function verifyEmail(req: Request, res: Response) {
     return res.status(400).json({ message: "Revisa los campos marcados.", errors: validationErrors(parsed.error) });
   }
   try {
-    const account = await verifyAccountEmail(parsed.data.verificationToken, parsed.data.otp);
-    if (!account) return res.status(400).json({ code: "INVALID_OTP", message: "El código es incorrecto o ya no está disponible." });
-    return res.json(authResponse(toAuthUser(account.dataValues)));
+    const session = await verifyAccountEmail(parsed.data.verificationToken, parsed.data.otp);
+    if (!session) return res.status(400).json({ code: "INVALID_OTP", message: "El código es incorrecto o ya no está disponible." });
+    return res.json(session);
   } catch (error) {
     if (error instanceof UniqueConstraintError) return duplicateEmail(res);
     console.error("Error interno al verificar correo.");
@@ -235,14 +223,14 @@ export async function resendEmailVerification(req: Request, res: Response) {
   if (!isOtpEmailConfigured()) return verificationUnavailable(res);
   try {
     const result = await resendVerificationOtp(parsed.data.verificationToken);
-    if (result === "limited") return verificationRateLimited(res);
+    if (typeof result === "object") return verificationRateLimited(res, result.retryAfterSeconds);
     if (result === "expired") {
       return res.status(400).json({
         code: "INVALID_VERIFICATION_TOKEN",
         message: "La autorización venció o ya se usó. Vuelve al registro o al inicio de sesión.",
       });
     }
-    return res.status(202).json({ message: "Solicitaste un nuevo código.", retryAfterSeconds: OTP_RESEND_SECONDS });
+    return res.status(202).json({ message: "Enviamos un nuevo código a tu correo.", retryAfterSeconds: EMAIL_VERIFICATION_RESEND_SECONDS });
   } catch (error) {
     if (!(error instanceof OtpEmailError)) console.error("Error interno al reenviar un código de verificación.");
     return verificationUnavailable(res);

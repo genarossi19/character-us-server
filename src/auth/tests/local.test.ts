@@ -64,11 +64,50 @@ test("Gmail envía desde la cuenta autorizada al destinatario de cada OTP", asyn
     assert.ok(options);
     assert.equal(options.url, "https://gmail.googleapis.com/gmail/v1/users/sender%40gmail.com/messages/send");
     const { raw } = options.data as { raw: string };
-    const [headers, body] = Buffer.from(raw, "base64url").toString().split("\r\n\r\n");
+    const message = Buffer.from(raw, "base64url").toString();
+    const headers = message.slice(0, message.indexOf("\r\n\r\n"));
     assert.ok(headers!.split("\r\n").includes("From: CharacterUs <sender@gmail.com>"));
     assert.ok(headers!.split("\r\n").includes(`To: ${recipient}`));
-    assert.match(Buffer.from(body!, "base64").toString(), index === 0 ? /123456/ : /012345/);
+    const boundary = /multipart\/alternative; boundary="([^"]+)"/.exec(headers)?.[1];
+    assert.ok(boundary);
+    const [, plain, rich, end] = message.split(`--${boundary}`);
+    assert.equal(end, "--\r\n");
+    const related = /multipart\/related; type="text\/html"; boundary="([^"]+)"/.exec(rich!)?.[1];
+    assert.ok(related);
+    const [, html, brand, mascot, relatedEnd] = rich!.split(`--${related}`);
+    assert.equal(relatedEnd, "--\r\n");
+    const code = index === 0 ? "123456" : "012345";
+    const avatar = index === 0 ? "astronaut" : "detective";
+    for (const [part, type] of [[plain, "text/plain"], [html, "text/html"]] as const) {
+      const [partHeaders, body] = part!.split("\r\n\r\n");
+      assert.ok(partHeaders?.includes(`Content-Type: ${type}; charset=UTF-8`));
+      const decoded = Buffer.from(body!, "base64").toString();
+      assert.ok(decoded.includes(code));
+      assert.match(decoded, index === 0 ? /Verifica tu correo/ : /Recupera tu contraseña/);
+      if (type === "text/html") {
+        assert.match(decoded, /<h1[^>]*>/);
+        assert.ok(decoded.includes('src="cid:marca@characterus-front.onrender.com"'));
+        assert.ok(decoded.includes(`src="cid:${avatar}@characterus-front.onrender.com"`));
+        assert.ok(decoded.includes(`>${code}</strong>`));
+      }
+    }
+    for (const [part, name] of [[brand, "marca"], [mascot, avatar]] as const) {
+      const [partHeaders, encoded] = part!.split("\r\n\r\n");
+      assert.ok(partHeaders?.includes("Content-Type: image/png"));
+      assert.ok(partHeaders?.includes(`Content-ID: <${name}@characterus-front.onrender.com>`));
+      const asset = Buffer.from(encoded!, "base64");
+      assert.equal(asset.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+      assert.equal(asset[25], 2); // RGB opaco
+    }
   }
+
+  const log = t.mock.method(console, "error", () => {});
+  request.mock.mockImplementationOnce(async () => {
+    throw { response: { status: 400, data: { error: "invalid_grant", error_description: "private-details" } } };
+  });
+  await assert.rejects(sendOtpEmail("nuevo@example.com", "123456", "verification"), /Gmail no aceptó/);
+  assert.match(String(log.mock.calls[0]?.arguments[0]), /invalid_grant.*GMAIL_REFRESH_TOKEN/);
+  assert.doesNotMatch(String(log.mock.calls[0]?.arguments[0]), /private-details|123456|nuevo@example\.com/);
 });
 
 test("registro local y contrato HTTP de recuperación", async (t) => {
@@ -162,6 +201,36 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
 
   const signup = { username: "  Mi_Usuario  ", email: " Jugador@EXAMPLE.com ", password, confirmPassword: password };
 
+  await t.test("el perfil público admite invitados y expone solo identidad y estadísticas públicas", async (s) => {
+    const player = User.build({
+      username: "Jugador", display_name: "Nombre público", email, password_hash: "privado",
+      google_sub: "id-privado", email_verified_at: new Date(),
+      games_played: 30, games_won: 12, impostor_wins: 10, innocent_wins: 2,
+    });
+    const { id } = player.dataValues;
+    const url = `http://127.0.0.1:${address.port}/api/stats/user/`;
+    const lookup = s.mock.method(User, "findByPk", async (requestedId: string, options: { attributes: string[] }) => {
+      assert.ok(!options.attributes.some((field) => ["email", "password_hash", "google_sub", "email_verified_at"].includes(field)));
+      // El modelo completo permite comprobar la lista de campos de salida.
+      return requestedId === id ? player : null;
+    });
+    assert.equal((await httpFetch(url + "invitado/profile")).status, 400);
+    assert.equal(lookup.mock.callCount(), 0);
+
+    const response = await httpFetch(url + id + "/profile?rank=legend");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), {
+      user: {
+        id, username: "Jugador", name: "Nombre público", games_played: 30, games_won: 12,
+        times_impostor: 0, times_eliminated: 0, impostor_wins: 10, impostor_losses: 0,
+        innocent_wins: 2, innocent_losses: 0,
+      },
+      credential: { rank: "impostor", next: { rank: "legend", metric: "games_won", current: 12, goal: 50 } },
+    });
+    assert.equal((await httpFetch(url + "11111111-1111-4111-8111-111111111111/profile")).status, 404);
+  });
+
   await t.test("anuncia el registro con OTP sin escribir en la base", async (s) => {
     const query = s.mock.method(sequelize, "query", async () => []);
     const response = await httpFetch(`${authUrl}/signup`);
@@ -207,14 +276,17 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
     assert.equal(response.status, 202);
     const pending = await response.json();
     assert.equal(pending.code, "EMAIL_VERIFICATION_REQUIRED");
+    assert.equal(pending.retryAfterSeconds, 600);
     assert.equal(pending.token, undefined);
     assert.equal(pending.user, undefined);
     assert.equal(create.mock.callCount(), 0);
     assert.equal(send.mock.callCount(), 1);
-    const [, queryOptions] = query.mock.calls[1]!.arguments as [string, { bind: { passwordHash: string; email: string; username: string } }];
+    const [, queryOptions] = query.mock.calls[1]!.arguments as [string, { bind: { passwordHash: string; email: string; username: string; resendSeconds: number } }];
     const staged = queryOptions.bind;
     assert.equal(staged.email, email);
     assert.equal(staged.username, "Mi_Usuario");
+    assert.equal(staged.resendSeconds, 600);
+    assert.match(String(query.mock.calls[2]?.arguments[0]), /sent_at = statement_timestamp/);
     assert.ok(await bcrypt.compare(password, staged.passwordHash));
 
     const [, mailOptions] = send.mock.calls[0]!.arguments as [string, RequestInit];
@@ -245,6 +317,7 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
 
   await t.test("revierte la reserva si Resend rechaza el alta o el reenvío", async (s) => {
     s.mock.method(User, "findOne", async () => null);
+    const create = s.mock.method(User, "create", async () => { throw new Error("El alta exige un OTP válido"); });
     const transaction = {};
     const query = s.mock.method(sequelize, "query", async () => [{ email }]);
     const commit = s.mock.fn();
@@ -262,6 +335,7 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
     assert.equal(failed.status, 503);
     assert.equal((await failed.json()).verificationToken, undefined);
     assert.equal(commit.mock.callCount(), 0);
+    assert.equal(create.mock.callCount(), 0);
     assert.equal(send.mock.callCount(), 1);
     assert.match(String(log.mock.calls[0]?.arguments[0]), /Resend.*verification.*HTTP 403/);
     assert.match(String(log.mock.calls[0]?.arguments[0]), /solo admite el destinatario asociado/);
@@ -277,14 +351,21 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
     const resend = await post("resend-email-verification", { verificationToken });
     assert.equal(resend.status, 503);
     assert.equal(commit.mock.callCount(), 1);
-    assert.equal((query.mock.calls[4]?.arguments[1] as { transaction: object }).transaction, transaction);
+    assert.equal(create.mock.callCount(), 0);
+    assert.equal(query.mock.callCount(), 6);
+    assert.equal((query.mock.calls[5]?.arguments[1] as { transaction: object }).transaction, transaction);
   });
 
   await t.test("bloquea el JWT anterior y pide OTP tras comprobar la contraseña local", async (s) => {
     const account = User.build({ username: "Mi_Usuario", email, password_hash: await bcrypt.hash(password, 4) });
     s.mock.method(User, "findOne", async () => account);
     s.mock.method(User, "findByPk", async () => account);
-    const stage = s.mock.method(sequelize, "query", async () => [{ email }]);
+    let secondsRemaining = 0;
+    const stage = s.mock.method(sequelize, "query", async (sql: string) => {
+      if (sql.includes('AS "retryAfterSeconds"')) return [{ retryAfterSeconds: secondsRemaining }];
+      if (secondsRemaining && sql.includes("RETURNING email")) return [];
+      return [{ email }];
+    });
     s.mock.method(sequelize, "transaction", async (_options: unknown, work: (transaction: object) => Promise<unknown>) => work({}));
     const send = s.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
     const token = createAccessToken(toAuthUser(account.dataValues));
@@ -302,13 +383,17 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
     assert.equal(send.mock.callCount(), 1);
 
     const resend = () => post("resend-email-verification", { verificationToken: pending.verificationToken });
-    const accepted = await resend();
-    assert.equal(accepted.status, 202);
-    assert.equal(send.mock.callCount(), 2);
-    stage.mock.mockImplementationOnce(async () => []);
+    secondsRemaining = 599;
     const limited = await resend();
     assert.equal(limited.status, 429);
-    assert.equal(limited.headers.get("retry-after"), "60");
+    assert.equal(limited.headers.get("retry-after"), "599");
+    assert.equal((await limited.json()).retryAfterSeconds, 599);
+    assert.equal(send.mock.callCount(), 1);
+    secondsRemaining = 0;
+    const accepted = await resend();
+    assert.equal(accepted.status, 202);
+    assert.equal((await accepted.json()).retryAfterSeconds, 600);
+    assert.equal(send.mock.callCount(), 2);
     stage.mock.mockImplementation(async () => []);
     const expired = await resend();
     assert.equal(expired.status, 400);
@@ -330,6 +415,10 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
     assert.deepEqual(mail.to, [email]);
     const otp = /\b[0-9]{6}\b/.exec(mail.text)?.[0];
     assert.ok(otp);
+    assert.ok(mail.html.includes(otp));
+    assert.match(mail.html, /<h1[^>]*>Recupera tu contraseña/);
+    assert.deepEqual(mail.attachments.map(({ content_id }: { content_id: string }) => content_id),
+      ["marca@characterus-front.onrender.com", "detective@characterus-front.onrender.com"]);
     const [, queryOptions] = query.mock.calls[0]!.arguments as [string, { bind: { otpHash: string } }];
     assert.equal(queryOptions.bind.otpHash, createHmac("sha256", env.JWT_SECRET).update(`password-recovery:${email}:${otp}`).digest("hex"));
     assert.equal(JSON.stringify(body).includes(otp), false);

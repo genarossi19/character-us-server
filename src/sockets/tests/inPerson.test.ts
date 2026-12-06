@@ -91,7 +91,8 @@ test("creación valida playMode, conserva ambos modos y confirma settings en ack
   for (const mode of ["classic", "anonymous"] as const) {
     for (const playMode of [undefined, "online", "in_person"] as const) {
       const client = f.connect(`creator-${++sequence}`);
-      const ack = await client.call("createRoom", { username: "Host", token, settings: { ...settings, mode, playMode,
+      const expectedPrivacy = playMode === "in_person" ? "private" : "public";
+      const ack = await client.call("createRoom", { username: "Host", token, settings: { ...settings, mode, playMode, privacy: expectedPrivacy,
         impostorsKnowEachOther: mode === "anonymous", visibleVotes: mode === "anonymous" } });
       assert.equal(ack.success, true);
       const created = getRoom(ack.data.room.id)!;
@@ -99,7 +100,6 @@ test("creación valida playMode, conserva ambos modos y confirma settings en ack
         assert.equal(created.settings.playMode, playMode ?? "online");
         assert.equal(ack.data.room.settings.playMode, playMode ?? "online");
         assert.equal(ack.data.room.settings.mode, mode);
-        const expectedPrivacy = playMode === "in_person" ? "private" : "public";
         assert.equal(created.settings.privacy, expectedPrivacy);
         assert.equal(ack.data.room.settings.privacy, expectedPrivacy);
         if (playMode === "in_person") {

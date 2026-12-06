@@ -126,8 +126,14 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
     const privateRoom = privateAck.data.room;
     assert.equal(privateRoom.players[0].avatarUrl, hostAvatarUrl);
     roomIds.push(privateRoom.id);
-    const inPersonAck = await inPersonHost.request("createRoom", {
+    const inPersonPayload = {
       token: tokenFor("Presencial"), username: "Presencial", settings: { ...settings, playMode: "in_person" },
+    };
+    const publicInPerson = await inPersonHost.request("createRoom", inPersonPayload);
+    assert.equal(publicInPerson.success, false);
+    assert.equal(publicInPerson.code, "INVALID_SETTINGS");
+    const inPersonAck = await inPersonHost.request("createRoom", {
+      ...inPersonPayload, settings: { ...inPersonPayload.settings, privacy: "private" },
     });
     assert.equal(inPersonAck.success, true);
     const inPersonRoom = inPersonAck.data.room;
@@ -140,7 +146,7 @@ test("HTTP y WebSocket: publicar, listar y unirse a una sala real del registro",
     assert.equal((await fetch(url)).status, 401);
     assert.equal((await fetch(url, { headers: { Authorization: "Bearer invalid" } })).status, 403);
     const expected = { id: roomId, code, name: "Sala de Host", categoryId: category, mode: "classic", playMode: "online",
-      impostorCount: 1, playerCount: 1, maxPlayers: 4 };
+      impostorCount: 1, playerCount: 1, maxPlayers: 4, maxRounds: 5 };
     assert.deepEqual(await list(), [expected]);
     const listedInPersonJoin = await viewer.request("joinRoom", {
       code: inPersonRoom.code, listedRoomId: inPersonRoom.id, username: "Viewer", token: viewerToken,

@@ -120,6 +120,9 @@ export function registerRoomHandlers(io: SocketIOServer, socket: Socket): void {
       }
 
       const settings = payload.settings;
+      if (settings.privacy === "public" && settings.playMode === "in_person") {
+        return ack({ success: false, code: "INVALID_SETTINGS", message: "Las salas públicas se juegan en línea." });
+      }
       if (settings.maxRounds != null && !GAME_CONFIG.ROUND_LIMITS.some((limit) => limit === settings.maxRounds)) {
         return ack({ success: false, message: "Elige 3, 5 o 10 rondas, o juega sin límite.", code: "INVALID_SETTINGS" });
       }

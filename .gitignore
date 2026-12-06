@@ -2,7 +2,8 @@ node_modules/
 dist/
 .npm-cache/
 .env
-.env*.local
+.env.*
+!.env.example
 
 .DS_Store
 *.DS_Store

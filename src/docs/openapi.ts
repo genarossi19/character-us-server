@@ -104,6 +104,7 @@ export const openApiSpec = {
       post: {
         tags: ["Auth"],
         summary: "Solicitar otro código de verificación conservando la autorización",
+        description: "Disponible 10 minutos después del último envío aceptado. La respuesta 429 informa la espera restante.",
         requestBody: { required: true, content: jsonSchema("EmailVerificationTokenRequest") },
         responses: {
           "202": { description: "Envío del nuevo código aceptado por el proveedor", content: jsonSchema("OtpRequestAccepted") },
@@ -460,6 +461,19 @@ export const openApiSpec = {
         },
       },
     },
+    "/api/stats/user/{id}/profile": {
+      parameters: [uuidParameter("id", "ID de la cuenta")],
+      get: {
+        tags: ["Stats"],
+        summary: "Consultar el perfil público, las estadísticas acumuladas y la credencial",
+        responses: {
+          "200": { description: "Perfil público", content: jsonSchema("PublicPlayerProfile") },
+          "400": { description: "ID inválido", content: jsonSchema("Error") },
+          "404": { description: "Jugador no encontrado", content: jsonSchema("Error") },
+          "503": { description: "Perfil temporalmente no disponible", content: jsonSchema("Error") },
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
@@ -520,7 +534,7 @@ export const openApiSpec = {
       OtpRequestAccepted: {
         type: "object",
         required: ["message", "retryAfterSeconds"],
-        properties: { message: { type: "string" }, retryAfterSeconds: { type: "integer", example: 60 } },
+        properties: { message: { type: "string" }, retryAfterSeconds: { type: "integer", description: "Espera en segundos. Verificación de correo: 600. Recuperación de contraseña: 60." } },
       },
       EmailVerificationPending: {
         allOf: [
@@ -630,7 +644,7 @@ export const openApiSpec = {
       },
       PublicRoomSummary: {
         type: "object",
-        required: ["id", "code", "name", "categoryId", "mode", "playMode", "impostorCount", "playerCount", "maxPlayers"],
+        required: ["id", "code", "name", "categoryId", "mode", "playMode", "impostorCount", "playerCount", "maxPlayers", "maxRounds"],
         properties: {
           id: { type: "string", format: "uuid" },
           code: { type: "integer", minimum: 100000, maximum: 999999 },
@@ -641,6 +655,7 @@ export const openApiSpec = {
           impostorCount: { type: "integer" },
           playerCount: { type: "integer" },
           maxPlayers: { type: "integer" },
+          maxRounds: { type: "integer", enum: [3, 5, 10, null], nullable: true },
         },
       },
       CategoryListItem: {
@@ -748,6 +763,18 @@ export const openApiSpec = {
         required: ["user", "credential"],
         properties: {
           user: { $ref: "#/components/schemas/PlayerStats" },
+          credential: { $ref: "#/components/schemas/PlayerCredential" },
+        },
+      },
+      PublicPlayerProfile: {
+        type: "object",
+        required: ["user", "credential"],
+        properties: {
+          user: { allOf: [{ $ref: "#/components/schemas/PlayerStats" }, {
+            type: "object",
+            required: ["name"],
+            properties: { name: { type: ["string", "null"] } },
+          }] },
           credential: { $ref: "#/components/schemas/PlayerCredential" },
         },
       },

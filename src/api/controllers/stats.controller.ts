@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { z } from "zod";
 import User from "../../db/models/User.ts";
 import GameHistory from "../../db/models/GameHistory.ts";
 import GamePlayer from "../../db/models/GamePlayer.ts";
@@ -17,6 +18,43 @@ const statsAttributes = [
   "innocent_losses",
   "created_at",
 ];
+const publicProfileId = z.uuid();
+
+export async function getPublicPlayerProfile(req: Request, res: Response) {
+  res.set("Cache-Control", "no-store");
+  const id = publicProfileId.safeParse(req.params.id);
+  if (!id.success) return res.status(400).json({ message: "El identificador de jugador no es válido." });
+
+  try {
+    const account = await User.findByPk(id.data, {
+      attributes: [
+        "id", "username", "display_name", "games_played", "games_won", "times_impostor", "times_eliminated",
+        "impostor_wins", "impostor_losses", "innocent_wins", "innocent_losses",
+      ],
+    });
+    if (!account) return res.status(404).json({ message: "Jugador no encontrado." });
+
+    const player = account.dataValues;
+    return res.json({
+      user: {
+        id: player.id,
+        username: player.username,
+        name: player.display_name ?? null,
+        games_played: player.games_played,
+        games_won: player.games_won,
+        times_impostor: player.times_impostor,
+        times_eliminated: player.times_eliminated,
+        impostor_wins: player.impostor_wins,
+        impostor_losses: player.impostor_losses,
+        innocent_wins: player.innocent_wins,
+        innocent_losses: player.innocent_losses,
+      },
+      credential: getPlayerCredential(player),
+    });
+  } catch {
+    return res.status(503).json({ message: "No pudimos cargar el perfil del jugador. Intenta nuevamente." });
+  }
+}
 
 export async function getMyStats(req: Request, res: Response) {
   res.set("Cache-Control", "private, no-store");

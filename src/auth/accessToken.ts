@@ -64,6 +64,15 @@ export function createAccessToken(user: AuthUser): string {
   );
 }
 
+export function authResponse(user: AuthUser) {
+  return {
+    user: { ...user, isGuest: false },
+    token: createAccessToken(user),
+    tokenType: "Bearer" as const,
+    expiresIn: ACCESS_TOKEN_EXPIRES_IN_SECONDS,
+  };
+}
+
 export function verifyAccessToken(token: string): AuthUser | null {
   try {
     const decoded = jwt.verify(token, env.JWT_SECRET, {

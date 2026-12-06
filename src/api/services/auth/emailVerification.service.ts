@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { Op, QueryTypes } from "sequelize";
-import { createOtp, hashAuthToken, hashOtp, OTP_ATTEMPTS, OTP_EMAILS_PER_HOUR, OTP_MINUTES, OTP_RESEND_SECONDS } from "../../../auth/otp.ts";
+import { Op, QueryTypes, type Transaction } from "sequelize";
+import { authResponse, toAuthUser } from "../../../auth/accessToken.ts";
+import { createOtp, EMAIL_VERIFICATION_RESEND_SECONDS, hashAuthToken, hashOtp, OTP_ATTEMPTS, OTP_EMAILS_PER_HOUR, OTP_MINUTES } from "../../../auth/otp.ts";
 import User from "../../../db/models/User.ts";
 import sequelize from "../../../db/sequelize.ts";
 import { sendOtpEmail } from "./otpEmail.service.ts";
@@ -8,9 +9,19 @@ import { sendOtpEmail } from "./otpEmail.service.ts";
 const limits = {
   otpMinutes: OTP_MINUTES,
   attempts: OTP_ATTEMPTS,
-  resendSeconds: OTP_RESEND_SECONDS,
+  resendSeconds: EMAIL_VERIFICATION_RESEND_SECONDS,
   maxEmails: OTP_EMAILS_PER_HOUR,
 };
+
+async function deliverVerificationOtp(email: string, otp: string, tokenHash: string, transaction: Transaction) {
+  await sendOtpEmail(email, otp, "verification");
+  await sequelize.query(
+    `UPDATE characterus_internal.email_verifications
+     SET sent_at = statement_timestamp(), otp_expires_at = statement_timestamp() + $otpMinutes * interval '1 minute'
+     WHERE token_hash = $tokenHash`,
+    { bind: { tokenHash, otpMinutes: OTP_MINUTES }, transaction, logging: false },
+  );
+}
 
 type VerificationAccount = { email: string; passwordHash: string } & (
   | { userId: null; username: string }
@@ -59,19 +70,18 @@ export async function startEmailVerification(account: VerificationAccount): Prom
       },
     );
     if (!reserved) return null;
-    await sendOtpEmail(account.email, otp, "verification");
+    await deliverVerificationOtp(account.email, otp, tokenHash, transaction);
     return verificationToken;
   });
 }
 
-export async function resendVerificationOtp(verificationToken: string): Promise<"sent" | "limited" | "expired"> {
+export async function resendVerificationOtp(verificationToken: string): Promise<"sent" | "expired" | { retryAfterSeconds: number }> {
   const tokenHash = hashAuthToken(verificationToken);
   const otp = createOtp();
   return sequelize.transaction({ logging: false }, async (transaction) => {
     const [delivery] = await sequelize.query<{ email: string }>(
       `UPDATE characterus_internal.email_verifications
-     SET otp_hash = $otpHash, otp_expires_at = now() + $otpMinutes * interval '1 minute',
-       attempts_left = $attempts, sent_at = now(),
+     SET otp_hash = $otpHash, attempts_left = $attempts,
        send_window_started_at = CASE WHEN send_window_started_at <= now() - interval '1 hour'
          THEN now() ELSE send_window_started_at END,
        send_count = CASE WHEN send_window_started_at <= now() - interval '1 hour'
@@ -81,21 +91,29 @@ export async function resendVerificationOtp(verificationToken: string): Promise<
        AND (send_window_started_at <= now() - interval '1 hour' OR send_count < $maxEmails)
      RETURNING email`,
       {
-        bind: { ...limits, tokenHash, otpHash: hashOtp("email-verification", tokenHash, otp) },
+        bind: {
+          attempts: limits.attempts, resendSeconds: limits.resendSeconds, maxEmails: limits.maxEmails,
+          tokenHash, otpHash: hashOtp("email-verification", tokenHash, otp),
+        },
         type: QueryTypes.SELECT,
         transaction,
         logging: false,
       },
     );
     if (delivery) {
-      await sendOtpEmail(delivery.email, otp, "verification");
+      await deliverVerificationOtp(delivery.email, otp, tokenHash, transaction);
       return "sent";
     }
-    const [active] = await sequelize.query(
-      `SELECT 1 FROM characterus_internal.email_verifications WHERE token_hash = $tokenHash AND expires_at > now()`,
-      { bind: { tokenHash }, type: QueryTypes.SELECT, transaction, logging: false },
+    const [active] = await sequelize.query<{ retryAfterSeconds: number }>(
+      `SELECT greatest(1, ceil(extract(epoch FROM (greatest(
+         sent_at + $resendSeconds * interval '1 second',
+         CASE WHEN send_count >= $maxEmails THEN send_window_started_at + interval '1 hour' END
+       ) - statement_timestamp()))))::integer AS "retryAfterSeconds"
+       FROM characterus_internal.email_verifications
+       WHERE token_hash = $tokenHash AND expires_at > statement_timestamp()`,
+      { bind: { tokenHash, resendSeconds: limits.resendSeconds, maxEmails: limits.maxEmails }, type: QueryTypes.SELECT, transaction, logging: false },
     );
-    return active ? "limited" : "expired";
+    return active ?? "expired";
   });
 }
 
@@ -153,6 +171,6 @@ export async function verifyAccountEmail(verificationToken: string, otp: string)
       `DELETE FROM characterus_internal.email_verifications WHERE token_hash = $tokenHash`,
       { bind: { tokenHash }, transaction, logging: false },
     );
-    return account;
+    return account ? authResponse(toAuthUser(account.dataValues)) : null;
   });
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { OTP_MINUTES } from "../../../auth/otp.ts";
 import { env } from "../../../config/env.ts";
 import { isGmailConfigured, sendGmail } from "./gmail.service.ts";
+import { renderOtpEmail } from "./otpEmail.template.ts";
 
 export class OtpEmailError extends Error {}
 
@@ -11,21 +11,24 @@ export function isOtpEmailConfigured(): boolean {
 }
 
 export async function sendOtpEmail(email: string, otp: string, purpose: "verification" | "recovery"): Promise<void> {
-  const title = purpose === "verification" ? "verificar tu correo" : "recuperar tu contraseña";
-  const subject = purpose === "verification" ? "CharacterUs - Verifica tu correo" : "CharacterUs - Recupera tu cuenta";
-  const body = `Tu código para ${title} es ${otp}. Vence en ${OTP_MINUTES} minutos. Si no lo solicitaste, puedes ignorar este correo.`;
+  const message = renderOtpEmail(otp, purpose);
   if (env.OTP_EMAIL_PROVIDER === "gmail") {
     try {
-      await sendGmail(email, subject, body);
+      await sendGmail(email, message);
       return;
     } catch (error) {
-      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      const response = (error as { response?: { status?: number; data?: { error?: unknown } } } | null)?.response;
+      const status = response?.status;
       const detail = typeof status === "number" ? ` (HTTP ${status})` : "";
-      console.error(`[Gmail] Error al enviar OTP (${purpose})${detail}. Revisá la autorización de Gmail API.`);
+      const guidance = response?.data?.error === "invalid_grant"
+        ? "Google rechazó el token OAuth (invalid_grant). Volvé a autorizar la cuenta de soporte y actualizá GMAIL_REFRESH_TOKEN."
+        : "Revisá la autorización de Gmail API.";
+      console.error(`[Gmail] Error al enviar OTP (${purpose})${detail}. ${guidance}`);
       throw new OtpEmailError("Gmail no aceptó el envío del código.");
     }
   }
 
+  const { subject, text, html, inlineImages } = message;
   const request: RequestInit = {
     method: "POST",
     headers: {
@@ -37,8 +40,15 @@ export async function sendOtpEmail(email: string, otp: string, purpose: "verific
     body: JSON.stringify({
       from: env.PASSWORD_RESET_FROM,
       to: [email],
-      subject: `Código para ${title} en CharacterUs`,
-      text: body,
+      subject,
+      text,
+      html,
+      attachments: inlineImages.map(({ id, filename, content }) => ({
+        content_id: id,
+        content_type: "image/png",
+        filename,
+        content: content.toString("base64"),
+      })),
     }),
   };
 

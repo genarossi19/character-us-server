@@ -10,7 +10,7 @@
     "dev": "nodemon",
     "build": "tsc",
     "test:auth": "node --test src/auth/tests/*.test.ts",
-    "start": "node --env-file=.env.production dist/index.js",
+    "start": "node -e \"process.env.NODE_ENV = 'production'; import('./dist/index.js')\"",
     "verify:supabase": "ts-node src/db/tests/verifyBackendSupabase.ts"
   },
   "dependencies": {

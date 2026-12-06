@@ -10,27 +10,38 @@ Express sirve la API y Socket.IO controla partidas del impostor en tiempo real. 
 
 ## Desarrollo local
 
-Copiá [`.env.example`](.env.example) a `.env`.
+Creá `.env.development` a partir de [`.env.example`](.env.example), completá las credenciales de desarrollo y usá `FRONTEND_ORIGIN=http://localhost:5173`.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-- `npm run dev` carga [`.env.development`](.env.development) y sirve la API y Socket.IO en `http://localhost:3000`. El arranque requiere `DB_CONNECTION_STRING`, `JWT_SECRET`, `ADMIN_EMAIL` y `ADMIN_HASH`. Usá un `COOKIE_SECRET` propio para AdminJS.
-- `FRONTEND_ORIGIN` define el origen del frontend para el entorno. `CORS_ORIGIN` agrega orígenes separados por comas para HTTP y Socket.IO. Para probar desde otro dispositivo, agregá el origen LAN del frontend en `.env.development.local`.
+- `npm run dev` carga solo `.env.development` y sirve la API y Socket.IO en `http://localhost:3000`. El arranque requiere `DB_CONNECTION_STRING`, `JWT_SECRET`, `ADMIN_EMAIL` y `ADMIN_HASH`. Usá un `COOKIE_SECRET` propio para AdminJS.
+- `FRONTEND_ORIGIN` define el origen del frontend para el entorno. `CORS_ORIGIN` agrega orígenes separados por comas para HTTP y Socket.IO. Para probar desde otro dispositivo, agregá el origen LAN del frontend en `.env.development`.
 - `GOOGLE_CLIENT_ID` es opcional y debe coincidir con el del frontend. Habilitar Google requiere el esquema de usuarios descrito en [Arquitectura](docs/ARCHITECTURE.md#persistencia).
 - Para la sesión persistente de Google, aplicar [la migración PostgreSQL](migrations/account_sessions.sql) antes de arrancar esta versión. El runtime sigue usando `DB_CONNECTION_STRING`. La expiración es de 14 días desde el inicio de sesión. Vite usa un proxy para la cookie en desarrollo. El origen del frontend debe estar permitido en CORS.
 
 ## Verificación de correo y recuperación de contraseña
 
 1. Aplicá [`migrations/password_recovery.sql`](migrations/password_recovery.sql) y [`migrations/email_verification.sql`](migrations/email_verification.sql) en Supabase antes de desplegar el backend. Las migraciones crean las tablas privadas y garantizan que los correos sean únicos sin distinguir mayúsculas. Si falla el índice por cuentas históricas duplicadas, revisá esas cuentas antes de volver a ejecutar la migración.
-2. Habilitá Gmail API en Google Cloud. En Google Auth Platform, configurá el acceso externo y agregá el Gmail remitente como usuario de prueba durante el desarrollo. Creá un cliente OAuth de tipo **Aplicación web** con URI de redirección `https://developers.google.com/oauthplayground`. [Autorización de Gmail](https://developers.google.com/workspace/gmail/api/auth/web-server)
-3. En [OAuth 2.0 Playground](https://developers.google.com/oauthplayground/), abrí la configuración y elegí **Use your own OAuth credentials**. Ingresá el ID y el secreto del cliente. Autorizá `https://www.googleapis.com/auth/gmail.send` con el Gmail remitente e intercambiá el código por tokens. Copiá el **refresh token**. Si el cliente está en **Testing**, este token vence a los siete días. Para producción, revisá el estado de publicación del cliente y los requisitos de Google. [Vigencia de tokens](https://developers.google.com/identity/protocols/oauth2#expiration)
-4. Configurá `GMAIL_SENDER` con el correo autorizado y guardá `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` y `GMAIL_REFRESH_TOKEN` en `.env.development.local`. Para producción, cargá las mismas variables en **Environment** del backend en Render. El backend usa Gmail API por HTTPS y cada destinatario se toma del formulario.
-5. Reiniciá el backend local o desplegá primero el backend y después el frontend en Render. Verificá que `GET /api/auth/signup` devuelva `204` y probá el alta y la recuperación con un buzón al que tengas acceso. Sin las variables de correo, ambos flujos responden `503`.
+2. Habilitá Gmail API en un proyecto de Google Cloud. En **Google Auth Platform**, completá **Branding**, elegí **External** en **Audience** y agregá `https://www.googleapis.com/auth/gmail.send` en **Data Access**. Durante la prueba agregá `characterus.support@gmail.com` como **Test user**. En **Clients**, creá un cliente OAuth **Aplicación web** dedicado al envío con `https://developers.google.com/oauthplayground` en **Authorized redirect URIs**. [Autorización de Gmail](https://developers.google.com/workspace/gmail/api/auth/web-server)
+3. En [OAuth 2.0 Playground](https://developers.google.com/oauthplayground/), activá **Use your own OAuth credentials** en el engranaje y pegá el ID y secreto del nuevo cliente. Ingresá el scope `https://www.googleapis.com/auth/gmail.send`, pulsá **Authorize APIs** e iniciá sesión como `characterus.support@gmail.com`. Pulsá **Exchange authorization code for tokens** y copiá el **Refresh token**. Para producción, publicá la app OAuth como **In production** antes de generar el token que va a usar Render. En **Testing**, el token de Gmail vence a los siete días. [Vigencia de tokens](https://developers.google.com/identity/protocols/oauth2#expiration)
+4. Completá estas variables en `.env.development` para uso local y en **Environment** del backend para producción. Las variables del proceso tienen prioridad sobre el archivo del entorno.
+
+   ```dotenv
+   OTP_EMAIL_PROVIDER=gmail
+   GMAIL_SENDER=characterus.support@gmail.com
+   GMAIL_CLIENT_ID=
+   GMAIL_CLIENT_SECRET=
+   GMAIL_REFRESH_TOKEN=
+   ```
+
+5. Reiniciá `npm run dev` en local. En Render, usá **Save and deploy** si el backend desplegado ya incluye Gmail API. El envío sale por HTTPS y las credenciales quedan en el backend. `GET /api/auth/signup` debe devolver `204` cuando están cargadas. Probá el registro y después **Olvidé mi contraseña** con un buzón al que tengas acceso para confirmar la entrega de ambos códigos.
 
 Para cambiar el remitente de Gmail, autorizá la cuenta nueva y actualizá `GMAIL_SENDER` y `GMAIL_REFRESH_TOKEN`. Para usar Resend con un dominio propio, configurá `OTP_EMAIL_PROVIDER=resend`, `RESEND_API_KEY` y `PASSWORD_RESET_FROM` en el entorno del backend.
+
+Si Gmail devuelve `invalid_grant`, volvé a autorizar la cuenta de soporte con el mismo cliente OAuth, reemplazá `GMAIL_REFRESH_TOKEN` y reiniciá el backend.
 
 Las cuentas locales anteriores a esta migración conservan sus datos. En el próximo inicio de sesión deberán ingresar su contraseña habitual y verificar el correo. La recuperación está disponible para las cuentas locales que ya lo verificaron. Google sigue verificando sus propias cuentas. El contrato HTTP está en [frontend.md](frontend.md#registro-local-y-recuperación-de-contraseña) y en Swagger.
 
@@ -57,6 +68,6 @@ En PowerShell, asigná antes `$env:DB_CONNECTION_STRING = 'postgres://test:test@
 
 ## Render
 
-- Build `npm ci --include=dev && npm run build`. Inicio con `npm start` desde la raíz del repositorio. Carga [`.env.production`](.env.production) y ejecuta `dist/index.js`.
-- Configurá las variables en el servicio y habilitá el origen del frontend. Definí `COOKIE_SECRET` en producción.
+- Build `npm ci --include=dev && npm run build`. `npm start` ejecuta `dist/index.js` en modo producción y carga solo `.env` si existe. [`.env.example`](.env.example) es el único archivo de variables versionado.
+- En **Environment** del backend, completá las variables de `.env.example` con las credenciales de producción. El inicio exige `FRONTEND_ORIGIN` con el origen de Render y `COOKIE_SECRET`. Usá el mismo cliente de login de Google que en el frontend y las credenciales de Gmail API para los correos.
 - El servidor escucha en `0.0.0.0` usando `PORT`. HTTP y Socket.IO comparten el puerto. Un reinicio termina las partidas activas.

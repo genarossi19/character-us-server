@@ -5,6 +5,7 @@ import { env } from "../config/env.ts";
 export const OTP_MINUTES = 10;
 export const OTP_ATTEMPTS = 5;
 export const OTP_RESEND_SECONDS = 60;
+export const EMAIL_VERIFICATION_RESEND_SECONDS = 10 * 60;
 export const OTP_EMAILS_PER_HOUR = 5;
 
 export const otpSchema = z.string({ error: "Ingresa el código de 6 dígitos." })

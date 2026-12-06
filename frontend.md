@@ -5,8 +5,9 @@ HTTP y Socket.IO comparten el origen del backend, con WebSocket como único tran
 - HTTP se documenta en `GET /docs` y `GET /openapi.json`. Login, verificación del correo y Google devuelven `{ user, token, tokenType: "Bearer", expiresIn }` al iniciar sesión. Google recibe `{ credential }` en `POST /api/auth/google`. `GET /api/auth/me` valida el JWT y comprueba el estado actual de la cuenta. `PATCH /api/auth/me` requiere el JWT de la cuenta y recibe `{ name }` (de 1 a 60 caracteres tras recortar espacios). Devuelve `{ name }` y actualiza el nombre visible que se incluye en el perfil. Las escrituras del catálogo requieren el JWT de un administrador.
 - Google establece una cookie HttpOnly de 14 días para el origen autorizado. `POST /api/auth/refresh` devuelve un JWT de acceso nuevo y `POST /api/auth/logout` revoca esa sesión. Enviar JSON y credenciales del navegador. La cookie nunca se usa en Socket.IO.
 - Socket.IO se documenta aquí y en `GET /docs/socket`. Tipos en [`src/types/socket.ts`](src/types/socket.ts) y [`src/types/Game.ts`](src/types/Game.ts). Verificá validación y códigos de error en [handlers](src/sockets/handlers/).
-- `GET /api/rooms/public` requiere el JWT de CharacterUs y devuelve `{ rooms }` con salas públicas en línea, en espera y con lugar. El listado usa el estado en memoria del juego; el esquema está en OpenAPI.
+- `GET /api/rooms/public` requiere el JWT de CharacterUs y devuelve `{ rooms }` con salas en línea, en espera y con lugar, incluyendo ocupación y límite de rondas. Las tarjetas toman una imagen del catálogo de `GET /api/character/category/:categoryId`. Esa imagen es independiente del personaje asignado en la partida.
 - `GET /api/stats/me` requiere el JWT de la cuenta y devuelve `{ user, credential }` con las estadísticas guardadas por el juego. `credential` contiene `rank` y `next`. Si hay otro logro, `next` indica `{ rank, metric, current, goal }`. Al alcanzar Leyenda, `next` es `null`. El cliente usa estos datos para representar la tarjeta y su progreso.
+- `GET /api/stats/user/:id/profile` es público. Usá el `userId` del jugador en el snapshot para obtener su nombre público, estadísticas acumuladas y credencial en `{ user, credential }`. La ruta usa el ID de cuenta, devuelve `400` para un UUID inválido y `404` si la cuenta no existe. Los invitados tienen `userId: null`. El perfil puede abrirse en la sala sin emitir acciones de juego.
 
 ## Registro local y recuperación de contraseña
 
@@ -16,10 +17,10 @@ Antes de `POST /auth/signup`, consultá `GET /auth/signup`. Solo enviá los dato
 
 | POST relativo a `/api` | Cuerpo | Éxito |
 | --- | --- | --- |
-| `/auth/signup` | `{ username, email, password, confirmPassword }` | `202` con `{ code: "EMAIL_VERIFICATION_REQUIRED", message, verificationToken, retryAfterSeconds: 60 }`. Abrí el formulario del código. |
+| `/auth/signup` | `{ username, email, password, confirmPassword }` | `202` con `{ code: "EMAIL_VERIFICATION_REQUIRED", message, verificationToken, retryAfterSeconds: 600 }`. Abrí el formulario del código. |
 | `/auth/login` | `{ email, password }` | `200` con la sesión habitual. Para una contraseña correcta de una cuenta local pendiente, responde `403 EMAIL_VERIFICATION_REQUIRED` con el mismo cuerpo que el registro y hay que abrir el formulario del código. |
 | `/auth/verify-email` | `{ verificationToken, otp }` | `200` con `{ user, token, tokenType: "Bearer", expiresIn }`. Guardá la sesión y habilitá la navegación de jugador logueado. |
-| `/auth/resend-email-verification` | `{ verificationToken }` | `202` con `{ message, retryAfterSeconds: 60 }`. Conservá el mismo `verificationToken` y pedí el código más reciente. |
+| `/auth/resend-email-verification` | `{ verificationToken }` | `202` con `{ message, retryAfterSeconds: 600 }`. Conservá el mismo `verificationToken` y pedí el código más reciente. |
 | `/auth/forgot-password` | `{ email }` | `202` con `{ message, retryAfterSeconds: 60 }`. Mostrá el mensaje genérico y habilitá el campo para el código. |
 | `/auth/verify-reset-otp` | `{ email, otp }` | `200` con `{ resetToken, expiresIn: 600 }`. Habilitá el formulario de contraseña nueva y conservá el token en memoria. |
 | `/auth/reset-password` | `{ resetToken, password, confirmPassword }` | `204` sin cuerpo. Limpiá el estado de recuperación y volvé al inicio de sesión. |
@@ -30,7 +31,7 @@ Guardá `verificationToken` en memoria. Es la autorización provisional del regi
 
 El OTP se envía como un string de seis dígitos y puede empezar con cero. Vence a los 10 minutos o al agotar cinco intentos. Esperá `retryAfterSeconds` para reenviar. La verificación admite hasta cinco envíos por correo en una hora. Si recibís `429 VERIFICATION_RATE_LIMITED`, respetá la pausa indicada. Con `400 INVALID_VERIFICATION_TOKEN`, volvé al registro o al login según el origen del flujo.
 
-El registro y el reenvío confirman la solicitud cuando el proveedor acepta el mensaje. La recuperación envía códigos únicamente a cuentas locales con correo verificado. La solicitud de recuperación devuelve el mismo `202` para correos válidos durante la operación normal. El token de recuperación es de un solo uso y vence a los 10 minutos.
+El registro y el reenvío confirman la solicitud cuando el proveedor acepta el mensaje. La cuenta local se crea al validar el OTP. Si falla el envío, se revierte el intento y se puede volver a solicitar. La recuperación envía códigos únicamente a cuentas locales con correo verificado. La solicitud de recuperación devuelve el mismo `202` para correos válidos durante la operación normal. El token de recuperación es de un solo uso y vence a los 10 minutos.
 
 Mostrá los errores de campo de `400` y `409` desde `errors[campo]`. Si recibís `400 INVALID_OTP`, permití corregir el código o pedir otro. Para `400 INVALID_RESET_TOKEN`, reiniciá la recuperación. Tratá `503` como indisponibilidad temporal. Al finalizar, usá `POST /api/auth/login` con la contraseña nueva. El botón y la sesión de Google siguen su flujo habitual.
 
@@ -40,7 +41,7 @@ ACK exitoso `{ success: true, data? }` o error `{ success: false, code, message 
 
 | Acción | Payload | Efecto o datos del ACK |
 | --- | --- | --- |
-| `createRoom` | `{ username, token, settings, avatarUrl? }` | Devuelve `{ room, session }`. Usuario del JWT y nombre coincidente. El avatar del catálogo queda asignado al anfitrión al crear la sala. Si falta o no es válido, se asigna uno al azar. |
+| `createRoom` | `{ username, token, settings, avatarUrl? }` | Devuelve `{ room, session }`. Usuario del JWT y nombre coincidente. Una sala pública con `playMode: "in_person"` devuelve `INVALID_SETTINGS`. Si falta un avatar válido, se asigna uno al azar. |
 | `joinRoom` | `{ username, token?, password? }` con `{ code, listedRoomId? }` o `{ inviteRoomId }` | Devuelve `{ room, session }`. El listado requiere `code`, `listedRoomId` y JWT. Una sala que ya no figura devuelve `ROOM_UNAVAILABLE`. El UUID de invitación y el código manual permiten invitados y respetan la contraseña de la sala. |
 | `resumeRoom` | `{ roomId, resumeToken }` | Vincula el transporte y devuelve un snapshot privado. |
 | `getGameState` | `{ roomId }` | Devuelve snapshot al transporte vinculado. |

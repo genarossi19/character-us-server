@@ -106,6 +106,11 @@ test("login Google y compatibilidad con sesiones existentes", async (t) => {
     const setCookie = response.headers.get("set-cookie") ?? "";
     assert.match(setCookie, /Max-Age=1209600/);
     assert.match(setCookie, /HttpOnly/);
+    if (env.NODE_ENV === "production") {
+      assert.match(setCookie, /; Secure(?:;|$)/);
+      assert.match(setCookie, /; SameSite=None(?:;|$)/);
+      assert.match(setCookie, /; Partitioned(?:;|$)/);
+    }
     const cookie = setCookie.split(";")[0]!;
     const cookieToken = cookie.split("=")[1]!;
     const saved = stored.mock.calls[0]!.arguments[0] as { token_hash: string };

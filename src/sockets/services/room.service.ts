@@ -29,6 +29,7 @@ export function listPublicRooms() {
     impostorCount: room.settings.impostorCount,
     playerCount: room.players.size,
     maxPlayers: room.settings.maxPlayers,
+    maxRounds: room.settings.maxRounds ?? null,
   }));
 }
 

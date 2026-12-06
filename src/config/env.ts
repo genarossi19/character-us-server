@@ -15,7 +15,8 @@ const required = [
   "ADMIN_HASH",
 ] as const;
 
-for (const key of required) {
+const requiredForMode = nodeEnv === "production" ? [...required, "COOKIE_SECRET", "FRONTEND_ORIGIN"] : required;
+for (const key of requiredForMode) {
   if (!process.env[key]) {
     throw new Error(`Variable de entorno requerida no definida: ${key}`);
   }
