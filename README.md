@@ -18,6 +18,7 @@ npm run dev
 ```
 
 - `npm run dev` carga solo `.env.development` y sirve la API y Socket.IO en `http://localhost:3000`. El arranque requiere `DB_CONNECTION_STRING`, `JWT_SECRET`, `ADMIN_EMAIL` y `ADMIN_HASH`. Usá un `COOKIE_SECRET` propio para AdminJS.
+- La conexión PostgreSQL exige TLS y verifica el certificado y el nombre del servidor. Si el certificado requiere una CA propia, cargá el PEM en `DB_SSL_CA`. Los parámetros `sslmode` o `ssl` de la URL no reducen la validación. Si usás archivos de certificados, se aceptan `sslrootcert`, `sslcert` y `sslkey`.
 - `FRONTEND_ORIGIN` define el origen del frontend para el entorno. `CORS_ORIGIN` agrega orígenes separados por comas para HTTP y Socket.IO. Para probar desde otro dispositivo, agregá el origen LAN del frontend en `.env.development`.
 - `GOOGLE_CLIENT_ID` es opcional y debe coincidir con el del frontend. Habilitar Google requiere el esquema de usuarios descrito en [Arquitectura](docs/ARCHITECTURE.md#persistencia).
 - Para la sesión persistente de Google, aplicar [la migración PostgreSQL](migrations/account_sessions.sql) antes de arrancar esta versión. El runtime sigue usando `DB_CONNECTION_STRING`. La expiración es de 14 días desde el inicio de sesión. Vite usa un proxy para la cookie en desarrollo. El origen del frontend debe estar permitido en CORS.
@@ -56,6 +57,7 @@ Para las credenciales de jugador, aplicá [la migración de permisos](migrations
 | `npm run build` | Emite JavaScript ESM en `dist/` |
 | `npx tsc --noEmit` | Tipos sin generar archivos |
 | `npm run test:auth` | Registro, verificación de correo, recuperación y Google con servicios externos simulados |
+| `node --test src/db/tests/postgresTls.test.ts` | Verifica que Sequelize mantenga la validación TLS con distintos formatos de conexión |
 | `npm run verify:supabase` | Comprueba Supabase y la API en ejecución. `API_BASE_URL` indica el origen, sin `/api`. Solo escribe un usuario temporal si se activa `AUTH_TEST_WRITE=true`. |
 
 Regresiones de Socket.IO con Node 24, sin consultas a PostgreSQL. Algunas pruebas abren puertos locales. Usá las variables de arranque locales o valores de prueba.
@@ -76,4 +78,7 @@ Usá el mismo incremento en ambos repositorios, verificá los builds y publicá 
 
 - Build `npm ci --include=dev && npm run build`. `npm start` ejecuta `dist/index.js` en modo producción y carga solo `.env` si existe. [`.env.example`](.env.example) es el único archivo de variables versionado.
 - En **Environment** del backend, completá las variables de `.env.example` con las credenciales de producción. El inicio exige `FRONTEND_ORIGIN` con el origen de Render y `COOKIE_SECRET`. Usá el mismo cliente de login de Google que en el frontend y las credenciales de Gmail API para los correos.
+- Antes de promover v1.0.1, verificá una conexión TLS con la URL PostgreSQL del ambiente de despliegue. Si Node no confía en la cadena por defecto, configurá `DB_SSL_CA` con el certificado CA publicado por el proveedor en formato PEM. [Certificado de Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres)
 - El servidor escucha en `0.0.0.0` usando `PORT`. HTTP y Socket.IO comparten el puerto. Un reinicio termina las partidas activas.
+
+En v1.0.1 se actualizó Express para incorporar la versión corregida de `proxy-addr`. El cambio no requiere migraciones de base de datos.

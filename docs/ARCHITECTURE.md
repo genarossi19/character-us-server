@@ -28,8 +28,10 @@ Para Google, `users.google_sub` es único, `password_hash` admite nulo y `userna
 
 El alta local escribe en `users` al verificar el código. Para una cuenta local existente, la verificación actualiza `email_verified_at` conservando el ID y las estadísticas. Las rutas privadas y las altas como jugador autenticado comprueban el estado actual de la cuenta. Solo las cuentas locales verificadas pueden recuperar su contraseña.
 
+La conexión PostgreSQL verifica el certificado y el nombre del servidor por TLS. Node usa su almacén de confianza por defecto. `DB_SSL_CA` permite suministrar un PEM cuando la conexión lo requiere.
+
 ## Pendientes técnicos
 
-- Versionar la gestión del esquema y revisar la configuración TLS de PostgreSQL. Sequelize requiere SSL y actualmente desactiva la validación del certificado.
+- Versionar la gestión del esquema.
 - La configuración de AdminJS tiene un valor de desarrollo para `COOKIE_SECRET`. Producción debe usar un secreto propio.
 - `/test` y `/player` sirven clientes HTML heredados. Para verificar el contrato actual, usar la suite de sockets y el frontend V2.
