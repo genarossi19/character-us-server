@@ -308,6 +308,24 @@ test("registro local y contrato HTTP de recuperación", async (t) => {
     assert.equal(verifyAccessToken(result.token)?.id, result.user.id);
   });
 
+  await t.test("un OTP de verificación vencido no activa la cuenta ni emite una sesión", async (s) => {
+    const query = s.mock.method(sequelize, "query", async () => []);
+    s.mock.method(sequelize, "transaction", async (_options: unknown, work: (transaction: object) => Promise<unknown>) => work({}));
+    const create = s.mock.method(User, "create", async () => { throw new Error("No debe crear una cuenta"); });
+    const update = s.mock.method(User, "update", async () => { throw new Error("No debe verificar una cuenta"); });
+
+    const response = await post("verify-email", { verificationToken: "a".repeat(64), otp: "123456" });
+
+    assert.equal(response.status, 400);
+    const result = await response.json();
+    assert.equal(result.code, "INVALID_OTP");
+    assert.equal(result.token, undefined);
+    assert.equal(query.mock.callCount(), 1);
+    assert.match(String(query.mock.calls[0].arguments[0]), /\botp_expires_at > now\(\)/);
+    assert.equal(create.mock.callCount(), 0);
+    assert.equal(update.mock.callCount(), 0);
+  });
+
   await t.test("devuelve conflicto si ya existe una cuenta", async (s) => {
     s.mock.method(User, "findOne", async () => User.build({ username: "Google", email, password_hash: null, google_sub: "google-id" }));
     const response = await post("signup", signup);
