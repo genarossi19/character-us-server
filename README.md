@@ -66,6 +66,12 @@ DB_CONNECTION_STRING=postgres://test:test@127.0.0.1:1/test node --test src/socke
 
 En PowerShell, asigná antes `$env:DB_CONNECTION_STRING = 'postgres://test:test@127.0.0.1:1/test'` y ejecutá el mismo comando desde `node`.
 
+## Versiones
+
+En `developer` con el árbol limpio, ejecutá `npm version patch`, `npm version minor` o `npm version major`. npm actualiza ambos archivos de paquete y crea el commit `release: vX.Y.Z` y el tag `vX.Y.Z`. OpenAPI toma la versión de `package.json`.
+
+Usá el mismo incremento en ambos repositorios, verificá los builds y publicá `developer` y el tag. Promové a `main` cuando corresponda desplegar.
+
 ## Render
 
 - Build `npm ci --include=dev && npm run build`. `npm start` ejecuta `dist/index.js` en modo producción y carga solo `.env` si existe. [`.env.example`](.env.example) es el único archivo de variables versionado.

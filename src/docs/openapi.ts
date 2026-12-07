@@ -1,8 +1,12 @@
+import { createRequire } from "node:module";
+
+const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
+
 export const openApiSpec = {
   openapi: "3.1.0",
   info: {
     title: "CharacterUs API",
-    version: "1.0.0",
+    version,
     description:
       "Documentacion rapida de la API HTTP. Para eventos Socket.IO, acknowledgements y flujo de juego, ver /docs/socket. AsyncAPI queda reservado como futura extension.",
   },
