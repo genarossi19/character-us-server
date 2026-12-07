@@ -1,6 +1,6 @@
 {
   "name": "character-us-server",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "juego inspirado en among us (impostor) de personajes y famosos",
   "license": "ISC",
   "author": "genarossi19",
@@ -20,7 +20,7 @@
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^17.2.2",
-    "express": "^5.1.0",
+    "express": "^5.3.0",
     "google-auth-library": "^11.3.1",
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.10.1",
